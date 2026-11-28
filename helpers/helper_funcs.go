@@ -2,6 +2,7 @@ package helpers
 
 import (
 	"airtime_payment_service/models"
+	"context"
 	"fmt"
 	"strings"
 	"time"
@@ -17,9 +18,9 @@ func GetNetworkCode(networkName string, serviceType string) (resp string) {
 	return networkCode
 }
 
-func GetServiceId(network string) (string, error) {
+func GetServiceId(ctx context.Context, network string) (string, error) {
 
-	if networkService, err := models.GetNetworksByCode(network); err == nil {
+	if networkService, err := models.GetNetworksByCode(ctx, network); err == nil {
 		return networkService.NetworkReferenceId, nil
 	}
 

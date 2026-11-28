@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -44,8 +45,10 @@ func GetStatus_codesById(id int64) (v *Status_codes, err error) {
 	return nil, err
 }
 
-func GetStatus_codesByCode(code string) (v *Status_codes, err error) {
-	o := orm.NewOrm()
+func GetStatus_codesByCode(ctx context.Context, code string) (v *Status_codes, err error) {
+	ctx, cancel := dbCtx(ctx, false)
+	defer cancel()
+	o := orm.NewOrmWithContext(ctx)
 	v = &Status_codes{StatusCode: code}
 	if err = o.QueryTable(new(Status_codes)).Filter("StatusCode", code).RelatedSel().One(v); err == nil {
 		return v, nil

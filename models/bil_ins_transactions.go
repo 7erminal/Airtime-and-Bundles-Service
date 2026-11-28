@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -34,8 +35,10 @@ func init() {
 
 // AddBil_ins_transactions insert a new Bil_ins_transactions into database and returns
 // last inserted Id on success.
-func AddBil_ins_transactions(m *Bil_ins_transactions) (id int64, err error) {
-	o := orm.NewOrm()
+func AddBil_ins_transactions(ctx context.Context, m *Bil_ins_transactions) (id int64, err error) {
+	ctx, cancel := dbCtx(ctx, true)
+	defer cancel()
+	o := orm.NewOrmWithContext(ctx)
 	id, err = o.Insert(m)
 	return
 }
@@ -158,8 +161,10 @@ func GetAllBil_ins_transactions(query map[string]string, fields []string, sortby
 
 // UpdateBil_ins_transactions updates Bil_ins_transactions by Id and returns error if
 // the record to be updated doesn't exist
-func UpdateBil_ins_transactionsById(m *Bil_ins_transactions) (err error) {
-	o := orm.NewOrm()
+func UpdateBil_ins_transactionsById(ctx context.Context, m *Bil_ins_transactions) (err error) {
+	ctx, cancel := dbCtx(ctx, true)
+	defer cancel()
+	o := orm.NewOrmWithContext(ctx)
 	v := Bil_ins_transactions{BilInsTransactionId: m.BilInsTransactionId}
 	// ascertain id exists in the database
 	if err = o.Read(&v); err == nil {

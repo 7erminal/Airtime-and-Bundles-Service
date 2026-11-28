@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -47,8 +48,10 @@ func GetNetworksById(id int64) (v *Networks, err error) {
 	return nil, err
 }
 
-func GetNetworksByCode(code string) (v *Networks, err error) {
-	o := orm.NewOrm()
+func GetNetworksByCode(ctx context.Context, code string) (v *Networks, err error) {
+	ctx, cancel := dbCtx(ctx, false)
+	defer cancel()
+	o := orm.NewOrmWithContext(ctx)
 	v = &Networks{NetworkCode: code}
 	if err = o.QueryTable(new(Networks)).Filter("NetworkCode", code).RelatedSel().One(v); err == nil {
 		return v, nil

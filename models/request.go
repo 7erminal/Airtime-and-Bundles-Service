@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -42,8 +43,10 @@ func AddRequest(m *Request) (id int64, err error) {
 
 // GetRequestById retrieves Request by Id. Returns error if
 // Id doesn't exist
-func GetRequestById(id int64) (v *Request, err error) {
-	o := orm.NewOrm()
+func GetRequestById(ctx context.Context, id int64) (v *Request, err error) {
+	ctx, cancel := dbCtx(ctx, false)
+	defer cancel()
+	o := orm.NewOrmWithContext(ctx)
 	v = &Request{RequestId: id}
 	if err = o.QueryTable(new(Request)).Filter("RequestId", id).RelatedSel().One(v); err == nil {
 		return v, nil
@@ -127,8 +130,10 @@ func GetAllRequest(query map[string]string, fields []string, sortby []string, or
 
 // UpdateRequest updates Request by Id and returns error if
 // the record to be updated doesn't exist
-func UpdateRequestById(m *Request) (err error) {
-	o := orm.NewOrm()
+func UpdateRequestById(ctx context.Context, m *Request) (err error) {
+	ctx, cancel := dbCtx(ctx, true)
+	defer cancel()
+	o := orm.NewOrmWithContext(ctx)
 	v := Request{RequestId: m.RequestId}
 	// ascertain id exists in the database
 	if err = o.Read(&v); err == nil {
