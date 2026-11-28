@@ -3,38 +3,32 @@ package thirdparty
 import (
 	"airtime_payment_service/api"
 	"airtime_payment_service/helpers"
+	"airtime_payment_service/internal/logging"
 	"airtime_payment_service/structs/requests"
 	"airtime_payment_service/structs/responses"
 	"encoding/json"
 	"io"
-	"strings"
+	"log/slog"
 
-	"github.com/beego/beego/v2/core/logs"
 	beego "github.com/beego/beego/v2/server/web"
 )
 
-// containsIgnoreCase checks if substr is in s, case-insensitive.
-func containsIgnoreCase(s, substr string) bool {
-	return len(s) >= len(substr) &&
-		strings.Contains(strings.ToLower(s), strings.ToLower(substr))
-}
-
 func ProcessAirtime(c *beego.Controller, req requests.AirtimeThirdPartyRequest) (responses.ThirdPartyAirtimeResponse, error) {
+	ctx := c.Ctx.Request.Context()
+	log := logging.L(ctx)
+
 	host, _ := beego.AppConfig.String("thirdPartyBaseUrl")
-	prepaidId, _ := beego.AppConfig.String("hubtelPrepaidDepositID")
-	authorizationKey, _ := beego.AppConfig.String("authorizationKey")
+	prepaidId := req.PrepaidId
+	authorizationKey := req.AuthKey
 
-	logs.Info("Sending phone number ", req.PhoneNumber)
-	logs.Info("Network is ", req.Network)
-	logs.Info("Callback URL is ", req.CallbackUrl)
-	logs.Info("Amount is ", req.Amount)
-	logs.Info("Destination is ", req.Destination)
+	// NOTE: authorizationKey / AuthKey is a secret - never logged.
+	log.Info("sending airtime request",
+		slog.String("network", req.Network),
+		slog.String("destination", req.Destination),
+		slog.String("amount", req.Amount),
+	)
 
-	serviceId, _ := helpers.GetServiceId(req.Network)
-
-	reqText, _ := json.Marshal(req)
-
-	logs.Info("Request to process airtime purchase: ", string(reqText))
+	serviceId, _ := helpers.GetServiceId(ctx, req.Network)
 
 	request := api.NewRequest(
 		host,
@@ -46,31 +40,29 @@ func ProcessAirtime(c *beego.Controller, req requests.AirtimeThirdPartyRequest) 
 	request.InterfaceParams["CallbackUrl"] = req.CallbackUrl
 	request.InterfaceParams["ClientReference"] = req.TransactionId
 
-	// request.Params = {"UserId": strconv.Itoa(int(userid))}
 	client := api.Client{
 		Request: request,
 		Type_:   "body",
 	}
-	res, err := client.SendRequest()
+	res, err := client.SendRequest(ctx)
 	if err != nil {
-		logs.Error("client.Error: %v", err)
-		c.Data["json"] = err.Error()
+		log.Error("airtime provider request failed", slog.String("error", err.Error()))
+		return responses.ThirdPartyAirtimeResponse{}, err
 	}
 	defer res.Body.Close()
 	read, err := io.ReadAll(res.Body)
 	if err != nil {
-		c.Data["json"] = err.Error()
+		log.Error("failed to read airtime provider response", slog.String("error", err.Error()))
+		return responses.ThirdPartyAirtimeResponse{}, err
 	}
 
-	logs.Info("Raw response received is ", res)
-	// data := map[string]interface{}{}
-	// var dataOri responses.UserOriResponseDTO
 	var data responses.ThirdPartyAirtimeResponse
-	json.Unmarshal(read, &data)
+	_ = json.Unmarshal(read, &data)
+
+	log.Info("airtime provider call completed",
+		slog.Int("status", res.StatusCode),
+		slog.String("response_code", data.ResponseCode),
+	)
 	c.Data["json"] = data
-
-	logs.Info("Resp is ", data)
-	// logs.Info("Resp is ", data.User.Branch.Country.DefaultCurrency)
-
 	return data, nil
 }

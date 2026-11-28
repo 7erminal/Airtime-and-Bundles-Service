@@ -4,25 +4,28 @@ import (
 	_ "airtime_payment_service/routers"
 
 	"github.com/beego/beego/v2/client/orm"
-	"github.com/beego/beego/v2/core/logs"
-	_ "github.com/go-sql-driver/mysql"
-
-	beego "github.com/beego/beego/v2/server/web"
 	"github.com/beego/beego/v2/server/web/filter/cors"
+	beego "github.com/beego/beego/v2/server/web"
+
+	"airtime_payment_service/internal/logging"
+	"airtime_payment_service/internal/middleware"
 )
 
 func main() {
-	sqlConn, err := beego.AppConfig.String("sqlconn")
-	if err != nil {
-		logs.Error("%s", err)
-	}
+	sqlConn, _ := beego.AppConfig.String("sqlconn")
+
+	// Structured JSON logging to stdout only. No file logger.
+	level := beego.AppConfig.DefaultString("loglevel", "info")
+	logging.Init(level)
+	logging.RegisterBeegoBridge()
+
+	// ORM debugging off; never enable in production (leaks SQL and row data).
+	orm.Debug = false
 
 	if beego.BConfig.RunMode == "dev" {
 		beego.BConfig.WebConfig.DirectoryIndex = true
 		beego.BConfig.WebConfig.StaticDir["/swagger"] = "swagger"
 	}
-
-	logs.SetLogger(logs.AdapterFile, `{"filename":"../logs/airtime-payment-service.log"}`)
 
 	orm.RegisterDataBase("default", "mysql", sqlConn)
 
@@ -34,5 +37,7 @@ func main() {
 		AllowCredentials: true,
 	}))
 
-	beego.Run()
+	// Single entry point: installs the trace filter, access-log filter and safe
+	// panic recovery, then starts the server.
+	middleware.RunWithMiddleWares()
 }
