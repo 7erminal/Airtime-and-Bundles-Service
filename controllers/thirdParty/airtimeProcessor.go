@@ -5,37 +5,30 @@ import (
 	"airtime_payment_service/helpers"
 	"airtime_payment_service/structs/requests"
 	"airtime_payment_service/structs/responses"
-	"bytes"
 	"encoding/json"
 	"io"
-	"strings"
 
-	"github.com/beego/beego/v2/core/logs"
 	beego "github.com/beego/beego/v2/server/web"
+
+	"airtime_payment_service/internal/trace"
+	"airtime_payment_service/internal/tracectx"
 )
 
-// containsIgnoreCase checks if substr is in s, case-insensitive.
-func containsIgnoreCase(s, substr string) bool {
-	return len(s) >= len(substr) &&
-		strings.Contains(strings.ToLower(s), strings.ToLower(substr))
-}
-
 func ProcessAirtime(c *beego.Controller, req requests.AirtimeThirdPartyRequest) (responses.ThirdPartyAirtimeResponse, error) {
+	ctx := c.Ctx.Request.Context()
+	log := trace.Logger(ctx, tracectx.ServiceName)
+
 	host, _ := beego.AppConfig.String("thirdPartyBaseUrl")
 	prepaidId := req.PrepaidId
 	authorizationKey := req.AuthKey
 
-	logs.Info("Sending phone number ", req.PhoneNumber)
-	logs.Info("Network is ", req.Network)
-	logs.Info("Callback URL is ", req.CallbackUrl)
-	logs.Info("Amount is ", req.Amount)
-	logs.Info("Destination is ", req.Destination)
+	// NOTE: phone number, callback URL, amount and full request/response bodies are
+	// NEVER logged. Only business identifiers and status are logged.
+	log.Info("airtime purchase request built",
+		"transaction_id", req.TransactionId,
+		"network", req.Network)
 
-	serviceId, _ := helpers.GetServiceId(req.Network)
-
-	reqText, _ := json.Marshal(req)
-
-	logs.Info("Request to process airtime purchase: ", string(reqText))
+	serviceId, _ := helpers.GetServiceId(ctx, req.Network)
 
 	request := api.NewRequest(
 		host,
@@ -47,36 +40,37 @@ func ProcessAirtime(c *beego.Controller, req requests.AirtimeThirdPartyRequest) 
 	request.InterfaceParams["CallbackUrl"] = req.CallbackUrl
 	request.InterfaceParams["ClientReference"] = req.TransactionId
 
-	// request.Params = {"UserId": strconv.Itoa(int(userid))}
 	client := api.Client{
 		Request: request,
 		Type_:   "body",
+		Ctx:     ctx,
 	}
+	// NOTE: transport/read failures return the error (the caller's existing
+	// error branch responds; no transaction status is written). Previously these
+	// paths panicked on a type assertion — see TRACE_REPORT.md open questions.
+	var data responses.ThirdPartyAirtimeResponse
 	res, err := client.SendRequest()
 	if err != nil {
-		logs.Error("client.Error: %v", err)
+		log.Error("airtime provider call failed",
+			"transaction_id", req.TransactionId,
+			"error", err.Error())
 		c.Data["json"] = err.Error()
+		return data, err
 	}
-	defer res.Body.Close()
-	read, err := io.ReadAll(res.Body)
-	if err != nil {
-		c.Data["json"] = err.Error()
+	if res != nil {
+		defer res.Body.Close()
+		read, rerr := io.ReadAll(res.Body)
+		if rerr != nil {
+			c.Data["json"] = rerr.Error()
+			return data, rerr
+		}
+		json.Unmarshal(read, &data)
+		c.Data["json"] = data
+		// Provider reference is a business field; safe to log (not a secret/token).
+		log.Info("airtime provider response",
+			"transaction_id", req.TransactionId,
+			"response_code", data.ResponseCode,
+			"provider_reference", data.ClientReference)
 	}
-
-	var prettyJSON bytes.Buffer
-	if err := json.Indent(&prettyJSON, read, "", "  "); err != nil {
-		logs.Info("Raw response received is ", string(read))
-	} else {
-		logs.Info("Raw response received is \n", prettyJSON.String())
-	}
-	// data := map[string]interface{}{}
-	// var dataOri responses.UserOriResponseDTO
-	var data responses.ThirdPartyAirtimeResponse
-	json.Unmarshal(read, &data)
-	c.Data["json"] = data
-
-	logs.Info("Resp is ", data)
-	// logs.Info("Resp is ", data.User.Branch.Country.DefaultCurrency)
-
 	return data, nil
 }

@@ -5,27 +5,30 @@ import (
 	"airtime_payment_service/helpers"
 	"airtime_payment_service/structs/requests"
 	"airtime_payment_service/structs/responses"
-	"bytes"
 	"encoding/json"
 	"io"
 
-	"github.com/beego/beego/v2/core/logs"
 	beego "github.com/beego/beego/v2/server/web"
+
+	"airtime_payment_service/internal/trace"
+	"airtime_payment_service/internal/tracectx"
 )
 
 func ProcessDataBundlePurchase(c *beego.Controller, req requests.DataBundleThirdPartyRequest) (responses.ThirdPartyDataBundleResponse, error) {
+	ctx := c.Ctx.Request.Context()
+	log := trace.Logger(ctx, tracectx.ServiceName)
+
 	host, _ := beego.AppConfig.String("thirdPartyBaseUrl")
 	prepaidId := req.PrepaidId
 	authorizationKey := req.AuthKey
 
-	logs.Info("Sending phone number ", req.PhoneNumber)
-	logs.Info("Using network ", req.Network)
+	// NOTE: the Authorization key is a SECRET and is never logged. Phone numbers,
+	// request/response bodies and amounts are also never logged.
+	log.Info("data bundle purchase request built",
+		"client_reference", req.ClientReference,
+		"network", req.Network)
 
-	serviceId, _ := helpers.GetServiceId(req.Network)
-
-	reqText, _ := json.Marshal(req)
-
-	logs.Info("Request to process data bundle purchase: ", string(reqText))
+	serviceId, _ := helpers.GetServiceId(ctx, req.Network)
 
 	request := api.NewRequest(
 		host,
@@ -37,89 +40,85 @@ func ProcessDataBundlePurchase(c *beego.Controller, req requests.DataBundleThird
 	request.InterfaceParams["CallbackUrl"] = req.CallbackUrl
 	request.InterfaceParams["ClientReference"] = req.ClientReference
 	request.InterfaceParams["ExtraData"] = req.ExtraData
-	// request.InterfaceParams["BundleId"] = req.BundleId
 
-	// request.Params = {"UserId": strconv.Itoa(int(userid))}
 	client := api.Client{
 		Request: request,
 		Type_:   "body",
+		Ctx:     ctx,
 	}
+	// NOTE: transport/read failures return the error (the caller's existing
+	// error branch responds; no transaction status is written). Previously these
+	// paths panicked on a type assertion — see TRACE_REPORT.md open questions.
+	var data responses.ThirdPartyDataBundleResponse
 	res, err := client.SendRequest()
 	if err != nil {
-		logs.Error("client.Error: %v", err)
+		log.Error("data bundle provider call failed",
+			"client_reference", req.ClientReference,
+			"error", err.Error())
 		c.Data["json"] = err.Error()
+		return data, err
 	}
-	defer res.Body.Close()
-	read, err := io.ReadAll(res.Body)
-	if err != nil {
-		c.Data["json"] = err.Error()
+	if res != nil {
+		defer res.Body.Close()
+		read, rerr := io.ReadAll(res.Body)
+		if rerr != nil {
+			c.Data["json"] = rerr.Error()
+			return data, rerr
+		}
+		json.Unmarshal(read, &data)
+		c.Data["json"] = data
+		log.Info("data bundle provider response",
+			"client_reference", req.ClientReference,
+			"response_code", data.ResponseCode,
+			"provider_reference", data.ClientReference)
 	}
-
-	var prettyJSON bytes.Buffer
-	if err := json.Indent(&prettyJSON, read, "", "  "); err != nil {
-		logs.Info("Raw response received is ", string(read))
-	} else {
-		logs.Info("Raw response received is \n", prettyJSON.String())
-	}
-	// data := map[string]interface{}{}
-	// var dataOri responses.UserOriResponseDTO
-	var data responses.ThirdPartyDataBundleResponse
-	json.Unmarshal(read, &data)
-	c.Data["json"] = data
-
-	logs.Info("Resp is ", data)
-	// logs.Info("Resp is ", data.User.Branch.Country.DefaultCurrency)
-
 	return data, nil
 }
 
 func GetDataBundles(c *beego.Controller, networkCode string, destinationNumber string, prepaidId string, authKey string) (responses.ThirdPartyDataBundlesResponse, error) {
+	ctx := c.Ctx.Request.Context()
+	log := trace.Logger(ctx, tracectx.ServiceName)
+
 	host, _ := beego.AppConfig.String("thirdPartyBaseUrl")
-	authorizationKey := authKey
 
-	logs.Info("Authorization key is " + authorizationKey)
-
-	// serviceId, _ := helpers.GetServiceId(networkCode)
+	// NOTE: authKey (secret) and destinationNumber are never logged.
+	log.Info("get data bundles request built", "network_code", networkCode)
 
 	request := api.NewRequest(
 		host,
 		"/"+prepaidId+"/"+networkCode+"?destination="+destinationNumber,
 		api.GET)
-	request.HeaderField["Authorization"] = "Basic " + authorizationKey
+	request.HeaderField["Authorization"] = "Basic " + authKey
 
-	// request.InterfaceParams["BundleId"] = req.BundleId
-
-	// request.Params = {"UserId": strconv.Itoa(int(userid))}
-	// request.Params["destination"] = destinationNumber
 	client := api.Client{
 		Request: request,
 		Type_:   "params",
+		Ctx:     ctx,
 	}
+	// NOTE: transport/read failures return the error (the caller's existing
+	// error branch responds). Previously these paths panicked on a type
+	// assertion — see TRACE_REPORT.md open questions.
+	var data responses.ThirdPartyDataBundlesResponse
 	res, err := client.SendRequest()
 	if err != nil {
-		logs.Error("client.Error: %v", err)
+		log.Error("get data bundles provider call failed",
+			"network_code", networkCode,
+			"error", err.Error())
 		c.Data["json"] = err.Error()
+		return data, err
 	}
-	defer res.Body.Close()
-	read, err := io.ReadAll(res.Body)
-	if err != nil {
-		c.Data["json"] = err.Error()
+	if res != nil {
+		defer res.Body.Close()
+		read, rerr := io.ReadAll(res.Body)
+		if rerr != nil {
+			c.Data["json"] = rerr.Error()
+			return data, rerr
+		}
+		json.Unmarshal(read, &data)
+		c.Data["json"] = data
+		log.Info("get data bundles provider response",
+			"network_code", networkCode,
+			"response_code", data.ResponseCode)
 	}
-
-	var prettyJSON bytes.Buffer
-	if err := json.Indent(&prettyJSON, read, "", "  "); err != nil {
-		logs.Info("Raw response received is ", string(read))
-	} else {
-		logs.Info("Raw response received is \n", prettyJSON.String())
-	}
-	// data := map[string]interface{}{}
-	// var dataOri responses.UserOriResponseDTO
-	var data responses.ThirdPartyDataBundlesResponse
-	json.Unmarshal(read, &data)
-	c.Data["json"] = data
-
-	logs.Info("Resp is ", data)
-	// logs.Info("Resp is ", data.User.Branch.Country.DefaultCurrency)
-
 	return data, nil
 }
