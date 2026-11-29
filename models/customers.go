@@ -86,11 +86,11 @@ func GetCustomerCount(query map[string]string, search map[string]string) (c int6
 
 			}
 		}
-		logs.Info("Condition set ", qs)
+		logs.Info("customer query condition set")
 		qs = qs.SetCond(cond)
 	}
 
-	logs.Info("Query is ", query)
+	logs.Info("customer query filters applied")
 	for k, v := range query {
 		// rewrite dot-notation to Object__Attribute
 		k = strings.Replace(k, ".", "__", -1)
@@ -124,7 +124,7 @@ func GetAllCustomers(query map[string]string, fields []string, sortby []string, 
 
 			}
 		}
-		logs.Info("Condition set ", qs)
+		logs.Info("customer query condition set")
 		qs = qs.SetCond(cond)
 	}
 

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/beego/beego/v2/client/orm"
+
+	"airtime_payment_service/internal/tracectx"
 )
 
 type Request struct {
@@ -35,8 +37,10 @@ func init() {
 
 // AddRequest insert a new Request into database and returns
 // last inserted Id on success.
-func AddRequest(m *Request) (id int64, err error) {
-	o := orm.NewOrm()
+func AddRequest(ctx context.Context, m *Request) (id int64, err error) {
+	ctx, cancel := tracectx.WriteCtx(ctx)
+	defer cancel()
+	o := orm.NewOrmWithContext(ctx)
 	id, err = o.Insert(m)
 	return
 }
@@ -44,7 +48,7 @@ func AddRequest(m *Request) (id int64, err error) {
 // GetRequestById retrieves Request by Id. Returns error if
 // Id doesn't exist
 func GetRequestById(ctx context.Context, id int64) (v *Request, err error) {
-	ctx, cancel := dbCtx(ctx, false)
+	ctx, cancel := tracectx.ReadCtx(ctx)
 	defer cancel()
 	o := orm.NewOrmWithContext(ctx)
 	v = &Request{RequestId: id}
@@ -131,7 +135,7 @@ func GetAllRequest(query map[string]string, fields []string, sortby []string, or
 // UpdateRequest updates Request by Id and returns error if
 // the record to be updated doesn't exist
 func UpdateRequestById(ctx context.Context, m *Request) (err error) {
-	ctx, cancel := dbCtx(ctx, true)
+	ctx, cancel := tracectx.WriteCtx(ctx)
 	defer cancel()
 	o := orm.NewOrmWithContext(ctx)
 	v := Request{RequestId: m.RequestId}

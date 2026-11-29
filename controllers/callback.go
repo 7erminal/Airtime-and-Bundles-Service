@@ -1,19 +1,19 @@
 package controllers
 
 import (
-	"airtime_payment_service/internal/logging"
 	"airtime_payment_service/models"
 	"airtime_payment_service/structs/requests"
 	"airtime_payment_service/structs/responses"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/beego/beego/v2/core/logs"
 	beego "github.com/beego/beego/v2/server/web"
+
+	"airtime_payment_service/internal/trace"
+	"airtime_payment_service/internal/tracectx"
 )
 
 // CallbackController operations for Callback
@@ -29,16 +29,18 @@ func (c *CallbackController) URLMapping() {
 // Post ...
 // @Title Create
 // @Description create Callback
-// @Param	body		body 	requests.CallbackRequest	true		"body for Callback content"
+// @Param	body		body	requests.CallbackRequest	true		"body for Callback content"
 // @Success 201 {object} responses.CallbackResponse
 // @Failure 403 body is empty
 // @router /process [post]
 func (c *CallbackController) Post() {
-	ctx := c.Ctx.Request.Context()
-	log := logging.L(ctx)
-
-	// NOTE: callback payloads are never logged (PII / provider data).
 	var v requests.CallbackRequest
+	ctx := c.Ctx.Request.Context()
+	log := trace.Logger(ctx, tracectx.ServiceName)
+
+	// NOTE: the raw callback request/response payloads are NEVER logged (they may
+	// contain PII / provider secrets). Only the resolved business identifiers are.
+	log.Info("callback received")
 	if err := json.Unmarshal(c.Ctx.Input.RequestBody, &v); err != nil {
 		c.Data["json"] = map[string]string{"error": "Invalid request body"}
 		c.Ctx.Output.SetStatus(400)
@@ -52,18 +54,12 @@ func (c *CallbackController) Post() {
 	// Handle successful callback
 	transactionId := ""
 	if v.Data.ClientReference != nil {
+		log.Info("callback transaction reference", "transaction_ref", *v.Data.ClientReference)
 		transactionId = *v.Data.ClientReference
 	}
-	// Record the provider reference as a business field. The callback payload is
-	// treated as untrusted and is never logged.
-	logging.SetBusiness(ctx, "callback", transactionId)
-	log.Info("callback received",
-		slog.String("client_reference", transactionId),
-		slog.String("response_code", v.ResponseCode),
-	)
-	logs.Info("About to get transaction by ID: ", transactionId)
-	if resp, err := models.GetBil_transactionsByTransactionRefNum(c.Ctx.Request.Context(), transactionId); err == nil {
-		logs.Info("Request ID: ", resp.Request.RequestId)
+	log.Info("callback resolving transaction", "transaction_ref", transactionId)
+	if resp, err := models.GetBil_transactionsByTransactionRefNum(ctx, transactionId); err == nil {
+		log.Info("callback transaction resolved", "transaction_ref", transactionId, "request_id", resp.Request.RequestId)
 		if resp != nil {
 			// Update the transaction status
 			statusCode := "SUCCESS"
@@ -75,7 +71,7 @@ func (c *CallbackController) Post() {
 
 			}
 
-			status, err := models.GetStatus_codesByCode(c.Ctx.Request.Context(), statusCode)
+			status, err := models.GetStatus_codesByCode(ctx, statusCode)
 			if err == nil {
 				resp.Status = status
 				resp.DateModified = time.Now()
@@ -99,14 +95,11 @@ func (c *CallbackController) Post() {
 
 			resText, err := json.Marshal(v)
 			if err != nil {
-				logs.Error("Failed to marshal callback request: %v", err)
-				// c.Data["json"] = "Invalid request format"
-				// c.ServeJSON()
-				// return
+				log.Error("callback marshal failed", "transaction_ref", transactionId, "error", err.Error())
 			}
 
-			if err := models.UpdateBil_transactionsById(c.Ctx.Request.Context(), resp); err != nil {
-				logs.Info("Failed to update transaction status: %v", err)
+			if err := models.UpdateBil_transactionsById(ctx, resp); err != nil {
+				log.Error("callback update transaction failed", "transaction_ref", transactionId, "error", err.Error())
 				responseCode = false
 				responseMessage = "Failed to update transaction status"
 				resp := responses.CallbackResponse{
@@ -117,8 +110,6 @@ func (c *CallbackController) Post() {
 				c.Data["json"] = resp
 				c.Ctx.Output.SetStatus(200)
 			} else {
-				// c.Data["json"] = map[string]string{"message": "Transaction updated successfully"}
-
 				// Update request with callback data
 
 				var fields []string
@@ -130,7 +121,7 @@ func (c *CallbackController) Post() {
 
 				billerCode := models.Billers{}
 
-				query["BilTransactionId__TransactionId"] = strconv.FormatInt(resp.TransactionId, 10)
+				query["BilTransactionId__TransactionId__in"] = strconv.FormatInt(resp.TransactionId, 10)
 				if v := c.GetString("query"); v != "" {
 					for _, cond := range strings.Split(v, ",") {
 						kv := strings.SplitN(cond, ":", 2)
@@ -144,25 +135,25 @@ func (c *CallbackController) Post() {
 					}
 				}
 
-				if insTransactions, err := models.GetAllBil_ins_transactions(query, fields, sortby, order, offset, limit); err == nil {
+				if insTransactions, err := models.GetAllBil_ins_transactions(ctx, query, fields, sortby, order, offset, limit); err == nil {
 					for _, insTransaction := range insTransactions {
 						insTrans := insTransaction.(models.Bil_ins_transactions)
 						if insTrans.BilTransactionId != nil && insTrans.BilTransactionId.TransactionId == resp.TransactionId {
-							logs.Info("Found associated bill ins transaction: ", insTrans.BilInsTransactionId)
+							log.Info("callback bill ins found", "bil_ins_id", insTrans.BilInsTransactionId)
 							billInsTransaction := insTrans
 							billInsTransaction.DateModified = time.Now()
 							billInsTransaction.Response = string(resText)
 
 							billerCode = *billInsTransaction.Biller
-							if err := models.UpdateBil_ins_transactionsById(&billInsTransaction); err != nil {
-								logs.Error("Failed to update bill ins transaction: %v", err)
+							if err := models.UpdateBil_ins_transactionsById(ctx, &billInsTransaction); err != nil {
+								log.Error("callback update bill ins failed", "bil_ins_id", insTrans.BilInsTransactionId, "error", err.Error())
 							} else {
-								logs.Info("Bill ins transaction updated successfully")
+								log.Info("callback bill ins updated", "bil_ins_id", insTrans.BilInsTransactionId)
 							}
 						}
 					}
 				} else {
-					logs.Error("Failed to retrieve bill ins transactions: %v", err)
+					log.Error("callback retrieve bill ins failed", "transaction_ref", transactionId, "error", err.Error())
 				}
 
 				insTransaction := models.Bil_ins_transactions{
@@ -180,29 +171,30 @@ func (c *CallbackController) Post() {
 					Active:                 1,
 				}
 
-				if _, err := models.AddBil_ins_transactions(c.Ctx.Request.Context(), &insTransaction); err != nil {
-					logs.Error("Failed to add bill ins transaction: %v", err)
+				if _, err := models.AddBil_ins_transactions(ctx, &insTransaction); err != nil {
+					log.Error("callback add bill ins failed", "transaction_ref", transactionId, "error", err.Error())
 				} else {
-					logs.Info("Bill ins transaction added successfully")
+					log.Info("callback bill ins added", "transaction_ref", transactionId)
 				}
 
-				logs.Info("Callback response text: %s", string(resText))
-				logs.Info("Updating request", resp.Request.RequestId, " with callback response")
-				if request, err := models.GetRequestById(c.Ctx.Request.Context(), resp.Request.RequestId); err == nil {
-					logs.Info("Found request: ", request.RequestId)
+				// Provider reference is a business field; safe to log (not a secret/token).
+				providerRef := ""
+				if v.Data.ExternalTransactionId != nil {
+					providerRef = *v.Data.ExternalTransactionId
+				}
+				log.Info("callback provider reference", "transaction_ref", transactionId, "provider_reference", providerRef)
+				if request, err := models.GetRequestById(ctx, resp.Request.RequestId); err == nil {
+					log.Info("callback request resolved", "request_id", request.RequestId)
 					request.CallbackResponse = string(resText)
 
 					request.DateModified = time.Now()
-					if err := models.UpdateRequestById(c.Ctx.Request.Context(), request); err != nil {
-						logs.Error("Failed to update request: %v", err)
-						// c.Data["json"] = "Failed to update request"
-						// c.ServeJSON()
-						// return
+					if err := models.UpdateRequestById(ctx, request); err != nil {
+						log.Error("callback update request failed", "request_id", request.RequestId, "error", err.Error())
 					} else {
-						logs.Info("Request updated successfully with callback response")
+						log.Info("callback request updated", "request_id", request.RequestId)
 					}
 				} else {
-					logs.Error("Failed to retrieve request by ID: %v", err)
+					log.Error("callback retrieve request failed", "request_id", resp.Request.RequestId, "error", err.Error())
 				}
 
 				responseCode = true
@@ -216,7 +208,7 @@ func (c *CallbackController) Post() {
 				c.Ctx.Output.SetStatus(200)
 			}
 		} else {
-			logs.Info("Transaction not found for ID: %s", transactionId)
+			log.Info("callback transaction not found", "transaction_ref", transactionId)
 			responseCode = false
 			responseMessage = "Transaction not found"
 			resp := responses.CallbackResponse{
@@ -225,12 +217,11 @@ func (c *CallbackController) Post() {
 				Result:        "FAILED",
 			}
 			c.Data["json"] = resp
-			// c.Data["json"] = map[string]string{"error": "Transaction not found"}
 			c.Ctx.Output.SetStatus(200)
 		}
 	} else {
 		c.Data["json"] = map[string]string{"error": "Failed to retrieve transaction"}
-		logs.Info("Failed to retrieve transaction: %s", err.Error())
+		log.Error("callback transaction lookup failed", "transaction_ref", transactionId, "error", err.Error())
 		responseCode = false
 		responseMessage = "Failed to retrieve transaction"
 		resp := responses.CallbackResponse{
@@ -239,7 +230,6 @@ func (c *CallbackController) Post() {
 			Result:        "FAILED",
 		}
 		c.Data["json"] = resp
-		// c.Data["json"] = map[string]string{"error": "Transaction not found"}
 		c.Ctx.Output.SetStatus(200)
 	}
 

@@ -3,44 +3,76 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/url"
+	"os"
 	"time"
 
 	"github.com/astaxie/beego/httplib"
-	beego "github.com/beego/beego/v2/server/web"
+	"log/slog"
 
-	"airtime_payment_service/internal/outbound"
+	"airtime_payment_service/internal/trace"
+	"airtime_payment_service/internal/tracectx"
 )
 
 type Client struct {
 	Request *Request
 	Type_   string
+	// Ctx is the inbound request context. It carries the trace IDs (forwarded to
+	// outbound calls ONLY when the destination host is on the INTERNAL_TRACE_HOSTS
+	// allowlist — see tracectx.ShouldForward; third-party / processor hosts are
+	// excluded) and the per-request State that records upstream timing/status for
+	// the access log.
+	Ctx context.Context
 }
 
-// SendRequest issues the configured HTTP request.
-//
-// Security / observability notes:
-//   - Trace headers are forwarded ONLY to allowlisted internal hosts
-//     (outbound.ForwardToRequest). Third-party processors never receive them and
-//     no new request IDs are minted.
-//   - httplib v1.12.3 has no Context() support, so request cancellation is not
-//     propagated; the bounded SetTimeout() below is the enforced deadline.
-//   - Debug logging and request/response body logging have been removed; neither
-//     headers (Authorization) nor payloads are written to logs.
-func (c *Client) SendRequest(ctx context.Context) (*http.Response, error) {
+// requestLogger builds a slog logger annotated with the trace IDs carried on the
+// request context. Outbound logs therefore include service/trace/request IDs
+// without ever logging bodies, tokens, or phone numbers.
+func (c *Client) requestLogger(ctx context.Context) *slog.Logger {
+	return trace.Logger(ctx, tracectx.ServiceName)
+}
+
+func (c *Client) SendRequest() (*http.Response, error) {
+	ctx := c.Ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ids := trace.FromContext(ctx)
+	log := c.requestLogger(ctx)
+
+	// TODO: BaseURLとPathのvalidation
 	fullURL := c.Request.BaseURL + c.Request.Path
+	host := hostOf(fullURL)
 
-	outbound.ForwardToRequest(outbound.HostOf(c.Request.BaseURL), c.Request.HeaderField, ctx)
+	beegoRequest := httplib.NewBeegoRequest(
+		fullURL,
+		c.Request.Method.String())
 
-	connect, rw := outboundTimeouts(c.Type_)
-	beegoRequest := httplib.NewBeegoRequest(fullURL, c.Request.Method.String())
-	beegoRequest.SetTimeout(connect, rw)
-
+	// Apply any caller-supplied headers first.
 	for key, value := range c.Request.HeaderField {
 		beegoRequest.Header(key, value)
 	}
+
+	// Forward trace IDs to allowlisted internal hosts ONLY. Never to third parties
+	// (e.g. airtime / bill processors). Hosts outside INTERNAL_TRACE_HOSTS receive
+	// no trace headers at all.
+	if tracectx.ShouldForward(fullURL) {
+		trace.ApplyToRequest(c.Request.HeaderField, ids)
+		for key, value := range c.Request.HeaderField {
+			beegoRequest.Header(key, value)
+		}
+	}
+
 	for key, value := range c.Request.FileField {
+		fileInfo, err := os.Stat(value)
+		if err != nil {
+			value = ""
+		} else {
+			_ = fileInfo.Size()
+		}
 		beegoRequest.PostFile(key, value)
 	}
+
 	if c.Type_ == "params" {
 		for key, value := range c.Request.Params {
 			beegoRequest.Param(key, value)
@@ -53,19 +85,43 @@ func (c *Client) SendRequest(ctx context.Context) (*http.Response, error) {
 		}
 	}
 
-	return beegoRequest.Response()
+	// NOTE: httplib Debug(true) has been removed. It used to dump the full
+	// request/response (including the Authorization header and bodies) to logs.
+
+	log.Info("outbound request", "host", host, "method", c.Request.Method.String())
+
+	start := time.Now()
+	res, err := beegoRequest.Response()
+	elapsed := time.Since(start)
+
+	// Record upstream result on the request State (access log fields).
+	if st := trace.FromState(ctx); st != nil {
+		st.UpstreamService = host
+		st.UpstreamDuration = elapsed
+		st.Attempt++
+		if res != nil {
+			st.UpstreamStatus = res.StatusCode
+		}
+		if err != nil {
+			outcome, errorType := trace.ClassifyError(err)
+			st.Outcome = outcome
+			st.ErrorType = errorType
+		}
+	}
+
+	if err != nil {
+		log.Error("outbound request failed", "host", host, "error", err.Error())
+		return nil, err
+	}
+	log.Info("outbound response", "host", host, "status", res.StatusCode, "duration_ms", elapsed.Milliseconds())
+	return res, nil
 }
 
-// outboundTimeouts returns (connect, readWrite) deadlines. Reads (Type_ "params")
-// use the read profile; everything else (writes / state-changing calls) uses the
-// provider profile.
-func outboundTimeouts(t string) (time.Duration, time.Duration) {
-	if t == "params" {
-		connect := time.Duration(beego.AppConfig.DefaultInt("read_connect_timeout_ms", 5000)) * time.Millisecond
-		rw := time.Duration(beego.AppConfig.DefaultInt("read_readwrite_timeout_ms", 10000)) * time.Millisecond
-		return connect, rw
+// hostOf returns the lowercase hostname for a base URL (scheme/port stripped).
+func hostOf(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Hostname() == "" {
+		return ""
 	}
-	connect := time.Duration(beego.AppConfig.DefaultInt("provider_connect_timeout_ms", 5000)) * time.Millisecond
-	rw := time.Duration(beego.AppConfig.DefaultInt("provider_readwrite_timeout_ms", 30000)) * time.Millisecond
-	return connect, rw
+	return u.Hostname()
 }

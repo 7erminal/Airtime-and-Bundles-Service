@@ -3,19 +3,19 @@ package controllers
 import (
 	thirdparty "airtime_payment_service/controllers/thirdParty"
 	"airtime_payment_service/helpers"
-	"airtime_payment_service/internal/logging"
 	"airtime_payment_service/models"
 	"airtime_payment_service/structs/requests"
 	"airtime_payment_service/structs/responses"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/beego/beego/v2/core/logs"
 	beego "github.com/beego/beego/v2/server/web"
+
+	"airtime_payment_service/internal/trace"
+	"airtime_payment_service/internal/tracectx"
 )
 
 // RequestController operations for Request
@@ -45,20 +45,17 @@ func (c *RequestController) URLMapping() {
 func (c *RequestController) BuyAirtime() {
 	var req requests.AirtimeRequest
 	json.Unmarshal(c.Ctx.Input.RequestBody, &req)
+	ctx := c.Ctx.Request.Context()
+	log := trace.Logger(ctx, tracectx.ServiceName)
+
 	// Validate the request
 	phoneNumber := c.Ctx.Input.Header("PhoneNumber")
 	// sourceSystem := c.Ctx.Input.Header("SourceSystem")
 
-	// NOTE: phone numbers are PII and must never be logged.
-	ctx := c.Ctx.Request.Context()
-	logging.SetBusiness(ctx, "buy_airtime", req.TransactionId)
-	logging.L(ctx).Info("buy airtime request received",
-		slog.String("transaction_ref", req.TransactionId),
-		slog.String("network", req.Network),
-	)
-
-	logMessage := "BuyAirtime request received for transaction " + req.TransactionId + " and network " + req.Network
-	helpers.Logger("info", req.TransactionId, logMessage)
+	// NOTE: the phone number and request/response bodies are NEVER logged.
+	log.Info("buy airtime request received",
+		"transaction_id", req.TransactionId,
+		"network", req.Network)
 
 	responseCode := false
 	responseMessage := "Request not processed"
@@ -75,30 +72,31 @@ func (c *RequestController) BuyAirtime() {
 
 	// txnIdIn, err := strconv.ParseInt(req.TransactionId, 10, 64)
 	// if err != nil {
-	// 	logs.Error("Invalid transaction ID: %v", err)
+	// 	log.Error("invalid transaction id", "error", err.Error())
 	// }
 
-	if transaction, err := models.GetBil_transactionsByTransactionRefNum(c.Ctx.Request.Context(), req.TransactionId); err == nil {
+	// RETRY / DUPLICATE-PURCHASE RISK: a retry of the same TransactionRefNumber
+	// (gateway or client) re-enters here and proceeds to call the provider again —
+	// there is no idempotency guard on transaction status. See REPORT.md finding
+	// "retry could duplicate a purchase" before adding any client-side retries.
+	if transaction, err := models.GetBil_transactionsByTransactionRefNum(ctx, req.TransactionId); err == nil {
 		// Go to fulfillment
 		clientId, _ := strconv.ParseInt(req.ClientId, 10, 64)
-		if corpInfo, err := models.GetCorporateinfoById(c.Ctx.Request.Context(), clientId); err == nil {
+		if corpInfo, err := models.GetCorporateinfoById(ctx, clientId); err == nil {
 			callbackurl := ""
-			if cbr, err := models.GetApplication_propertyByCode("AIRTIME_CALLBACK_URL"); err == nil {
-				logs.Info("Property data is ", cbr)
-				logs.Info("Callback url is ", cbr.PropertyValue)
+			if cbr, err := models.GetApplication_propertyByCode(ctx, "AIRTIME_CALLBACK_URL"); err == nil {
+				log.Info("airtime callback url property loaded", "property_code", cbr.PropertyCode)
 				callbackurl = cbr.PropertyValue
 			} else {
-				logs.Error("Failed to get callback URL: %v", err)
+				log.Error("failed to get callback url", "error", err.Error())
 			}
 
-			logs.Info("Network is ", req.Network)
-
 			billerCode := "AIRTIME"
-			biller, err := models.GetBillerByCode(c.Ctx.Request.Context(), billerCode)
+			biller, err := models.GetBillerByCode(ctx, billerCode)
 
 			networkCode := helpers.GetNetworkCode(req.Network, billerCode)
 
-			logs.Info("Network code returned is ", networkCode)
+			log.Info("network code resolved", "network_code", networkCode)
 
 			if err == nil {
 				authkey := helpers.ConvertToBase64(corpInfo.ApiId + ":" + corpInfo.ApiKey)
@@ -117,12 +115,9 @@ func (c *RequestController) BuyAirtime() {
 				// Insert in INS Transactions table
 				reqText, err := json.Marshal(tReq)
 				if err != nil {
-					logs.Error("Failed to marshal request text: %v", err)
-					logMessage = "Failed to marshal request text: " + err.Error()
-					helpers.Logger("error", req.TransactionId, logMessage)
-					// c.Data["json"] = "Invalid request format"
-					// c.ServeJSON()
-					// return
+					log.Error("failed to marshal airtime request",
+						"transaction_id", req.TransactionId,
+						"error", err.Error())
 				}
 
 				insTransaction := models.Bil_ins_transactions{
@@ -141,26 +136,18 @@ func (c *RequestController) BuyAirtime() {
 					Active:                 1,
 				}
 
-				if _, err := models.AddBil_ins_transactions(c.Ctx.Request.Context(), &insTransaction); err != nil {
-					logs.Error("Failed to create INS transaction record: %v", err)
-					logMessage = "Failed to create INS transaction record: " + err.Error()
-					helpers.Logger("error", req.TransactionId, logMessage)
+				if _, err := models.AddBil_ins_transactions(ctx, &insTransaction); err != nil {
+					log.Error("failed to create ins transaction record",
+						"transaction_id", req.TransactionId,
+						"error", err.Error())
 					responseCode = false
 					responseMessage = "Failed to create INS transaction record"
-					// resp := responses.ThirdPartyBillPaymentApiResponse{
-					// 	StatusCode:    responseCode,
-					// 	StatusMessage: responseMessage,
-					// 	Result:        nil,
-					// }
-					// c.Data["json"] = resp
-					// c.ServeJSON()
-					// return
 				}
 
-				// Call the third-party service to process the request
-				logs.Info("Processing airtime request with third-party service: ", tReq)
-				logMessage = "Processing airtime request with third-party service: " + string(reqText)
-				helpers.Logger("info", req.TransactionId, logMessage)
+				// Call the third-party service to process the request.
+				// NOTE: tReq/reqText (phone, destination, auth key) are NEVER logged.
+				log.Info("processing airtime request with third-party service",
+					"transaction_id", req.TransactionId)
 				if thirdPartyResponse, err := thirdparty.ProcessAirtime(&c.Controller, tReq); err == nil {
 
 					if thirdPartyResponse.ResponseCode == "0001" {
@@ -168,22 +155,24 @@ func (c *RequestController) BuyAirtime() {
 						// Update the transaction status to pending
 						responseCode = true
 						responseMessage = "Request is being processed"
-						if status, err := models.GetStatus_codesByCode(c.Ctx.Request.Context(), "PENDING"); err == nil {
+						if status, err := models.GetStatus_codesByCode(ctx, "PENDING"); err == nil {
 							transaction.Status = status
-							if err := models.UpdateBil_transactionsById(c.Ctx.Request.Context(), transaction); err != nil {
-								logs.Error("Failed to update transaction status: %v", err)
-								helpers.Logger("error", req.TransactionId, "Failed to update transaction status: "+err.Error())
+							if err := models.UpdateBil_transactionsById(ctx, transaction); err != nil {
+								log.Error("failed to update transaction status",
+									"transaction_id", req.TransactionId,
+									"error", err.Error())
 								responseCode = false
 								responseMessage = "PENDING:: Failed to update transaction status"
 							} else {
 								// Prepare the response
-								helpers.Logger("info", req.TransactionId, "Transaction is pending")
+								log.Info("transaction is pending", "transaction_id", req.TransactionId)
 								responseCode = true
 								responseMessage = "Request is being processed"
 							}
 						} else {
-							logs.Error("Failed to get status for pending transaction: %v", err)
-							helpers.Logger("info", req.TransactionId, "Failed to get status for pending transaction: "+err.Error())
+							log.Error("failed to get status for pending transaction",
+								"transaction_id", req.TransactionId,
+								"error", err.Error())
 							responseCode = false
 							responseMessage = "PENDING: Failed to get status for pending transaction"
 						}
@@ -192,23 +181,24 @@ func (c *RequestController) BuyAirtime() {
 						// Update the transaction status to successful
 						responseCode = true
 						responseMessage = "Request is successful"
-						if status, err := models.GetStatus_codesByCode(c.Ctx.Request.Context(), "SUCCESS"); err == nil {
+						if status, err := models.GetStatus_codesByCode(ctx, "SUCCESS"); err == nil {
 							transaction.Status = status
-							if err := models.UpdateBil_transactionsById(c.Ctx.Request.Context(), transaction); err != nil {
-								logs.Error("Failed to update transaction status: %v", err)
-								helpers.Logger("error", req.TransactionId, "Failed to update transaction status: "+err.Error())
+							if err := models.UpdateBil_transactionsById(ctx, transaction); err != nil {
+								log.Error("failed to update transaction status",
+									"transaction_id", req.TransactionId,
+									"error", err.Error())
 								responseCode = false
 								responseMessage = "SUCCESS:: Failed to update transaction status"
 							} else {
 								// Prepare the response
-								// logs.Info("Transaction successful: ", transaction)
-								helpers.Logger("info", req.TransactionId, "Transaction successful")
+								log.Info("transaction successful", "transaction_id", req.TransactionId)
 								responseCode = true
 								responseMessage = "Transaction successful"
 							}
 						} else {
-							logs.Error("Failed to get status for successful transaction: %v", err)
-							helpers.Logger("error", req.TransactionId, "Failed to get status for successful transaction: "+err.Error())
+							log.Error("failed to get status for successful transaction",
+								"transaction_id", req.TransactionId,
+								"error", err.Error())
 							responseCode = false
 							responseMessage = "SUCCESS:: Failed to get status for successful transaction"
 						}
@@ -217,17 +207,19 @@ func (c *RequestController) BuyAirtime() {
 						// Update the transaction status to failed
 						responseCode = false
 						responseMessage = "Transaction failed"
-						if status, err := models.GetStatus_codesByCode(c.Ctx.Request.Context(), "FAILED"); err == nil {
+						if status, err := models.GetStatus_codesByCode(ctx, "FAILED"); err == nil {
 							transaction.Status = status
-							if err := models.UpdateBil_transactionsById(c.Ctx.Request.Context(), transaction); err != nil {
-								logs.Error("Failed to update transaction status: %v", err)
-								helpers.Logger("error", req.TransactionId, "Failed to update transaction status: "+err.Error())
+							if err := models.UpdateBil_transactionsById(ctx, transaction); err != nil {
+								log.Error("failed to update transaction status",
+									"transaction_id", req.TransactionId,
+									"error", err.Error())
 								responseCode = false
 								responseMessage = "FAILED:: Failed to update transaction status"
 							}
 						} else {
-							logs.Error("Failed to get status for failed transaction: %v", err)
-							helpers.Logger("error", req.TransactionId, "Failed to get status for failed transaction: "+err.Error())
+							log.Error("failed to get status for failed transaction",
+								"transaction_id", req.TransactionId,
+								"error", err.Error())
 							responseCode = false
 							responseMessage = "FAILED:: Failed to get status for failed transaction"
 						}
@@ -235,34 +227,32 @@ func (c *RequestController) BuyAirtime() {
 					// Update requests response
 					resText, err := json.Marshal(thirdPartyResponse)
 					if err != nil {
-						logs.Error("Failed to marshal response text: %v", err)
-						logMessage = "Failed to marshal response text: " + err.Error()
-						helpers.Logger("error", req.TransactionId, logMessage)
-						// c.Data["json"] = "Invalid request format"
-						// c.ServeJSON()
-						// return
+						log.Error("failed to marshal response text",
+							"transaction_id", req.TransactionId,
+							"error", err.Error())
 					}
 
-					if v, err := models.GetRequestById(c.Ctx.Request.Context(), transaction.Request.RequestId); err == nil {
+					if v, err := models.GetRequestById(ctx, transaction.Request.RequestId); err == nil {
 						v.RequestResponse = string(resText)
 						v.DateModified = time.Now()
-						if err := models.UpdateRequestById(c.Ctx.Request.Context(), v); err != nil {
-							logs.Error("Failed to update request response: %v", err)
-							logMessage = "Failed to update request response: " + err.Error()
-							helpers.Logger("error", strconv.FormatInt(v.RequestId, 10), logMessage)
+						if err := models.UpdateRequestById(ctx, v); err != nil {
+							log.Error("failed to update request response",
+								"request_id", strconv.FormatInt(v.RequestId, 10),
+								"error", err.Error())
 							responseCode = true
 							responseMessage = "Success response:: Failed to update request response"
 						} else {
-							// logs.Info("Request response updated successfully")
-							logMessage = "Request response updated successfully"
-							helpers.Logger("info", req.TransactionId, logMessage)
+							log.Info("request response updated successfully",
+								"transaction_id", req.TransactionId)
 						}
 					} else {
-						logs.Error("Failed to get request by ID: %v", err)
+						log.Error("failed to get request by id",
+							"transaction_id", req.TransactionId,
+							"error", err.Error())
 					}
 					c.Ctx.Output.SetStatus(200)
 
-					if status, err := models.GetStatus_codesByCode(c.Ctx.Request.Context(), "IN_PROGRESS"); err == nil {
+					if status, err := models.GetStatus_codesByCode(ctx, "IN_PROGRESS"); err == nil {
 						airtimeResponse = responses.AirtimeResponseResult{
 							PhoneNumber:       phoneNumber,
 							Amount:            req.Amount,
@@ -280,28 +270,29 @@ func (c *RequestController) BuyAirtime() {
 					}
 					c.Data["json"] = response
 				} else {
-					logs.Error("Failed to process third-party request: %v", err)
-					logMessage = "Failed to process third-party request: " + err.Error()
-					helpers.Logger("error", req.TransactionId, logMessage)
+					log.Error("failed to process third-party request",
+						"transaction_id", req.TransactionId,
+						"error", err.Error())
 					responseCode = false
 					responseMessage = "Failed to process third-party request"
 				}
 			} else {
-				logs.Error("Failed to get biller: %v", err)
-				logMessage = "Failed to get biller: " + err.Error()
-				helpers.Logger("error", req.TransactionId, logMessage)
+				log.Error("failed to get biller",
+					"transaction_id", req.TransactionId,
+					"error", err.Error())
 				responseCode = false
 				responseMessage = "Failed to get biller"
 			}
 		} else {
-			logs.Error("Failed to get corporate info: %v", err)
-			logMessage = "Failed to get corporate info: " + err.Error()
+			log.Error("failed to get corporate info",
+				"transaction_id", req.TransactionId,
+				"error", err.Error())
 			responseCode = false
 		}
 	} else {
-		logs.Error("Failed to get transaction by ID: %v", err)
-		logMessage = "Failed to get transaction by ID: " + err.Error()
-		helpers.Logger("error", req.TransactionId, logMessage)
+		log.Error("failed to get transaction by id",
+			"transaction_id", req.TransactionId,
+			"error", err.Error())
 		responseCode = false
 		responseMessage = "Failed to get transaction by ID"
 	}
@@ -327,9 +318,10 @@ func (c *RequestController) BuyAirtime() {
 func (c *RequestController) BuyDataBundle() {
 	var req requests.DataBundleRequest
 	json.Unmarshal(c.Ctx.Input.RequestBody, &req)
-	// Validate the request
 	ctx := c.Ctx.Request.Context()
-	logging.SetBusiness(ctx, "buy_bundle", req.TransactionId)
+	log := trace.Logger(ctx, tracectx.ServiceName)
+
+	// Validate the request
 
 	// authorization := ctx.Input.Header("Authorization")
 	phoneNumber := c.Ctx.Input.Header("PhoneNumber")
@@ -348,29 +340,29 @@ func (c *RequestController) BuyDataBundle() {
 
 	// txnId, err := strconv.ParseInt(req.TransactionId, 10, 64)
 	// if err != nil {
-	// 	logs.Error("Invalid transaction ID: %v", err)
+	// 	log.Error("invalid transaction id", "error", err.Error())
 	// }
 
-	if transaction, err := models.GetBil_transactionsByTransactionRefNum(c.Ctx.Request.Context(), req.TransactionId); err == nil {
+	// RETRY / DUPLICATE-PURCHASE RISK: same as BuyAirtime — a retry of the same
+	// TransactionRefNumber re-invokes the provider with no idempotency guard.
+	if transaction, err := models.GetBil_transactionsByTransactionRefNum(ctx, req.TransactionId); err == nil {
 		// Go to fulfillment
 		clientId, _ := strconv.ParseInt(req.ClientId, 10, 64)
-		if corpInfo, err := models.GetCorporateinfoById(c.Ctx.Request.Context(), clientId); err == nil {
+		if corpInfo, err := models.GetCorporateinfoById(ctx, clientId); err == nil {
 			// Formulate the request to send to the third-party service
 			selectedBundle := requests.BundleKeyRequest{
 				Bundle: req.BundleId,
 			}
 
 			callbackurl := ""
-			if cbr, err := models.GetApplication_propertyByCode("DATA_BUNDLE_CALLBACK_URL"); err == nil {
+			if cbr, err := models.GetApplication_propertyByCode(ctx, "DATA_BUNDLE_CALLBACK_URL"); err == nil {
 				callbackurl = cbr.PropertyValue
 			} else {
-				logs.Error("Failed to get callback URL: %v", err)
+				log.Error("failed to get callback url", "error", err.Error())
 			}
 
 			billerCode := "DATA_BUNDLE"
-			biller, err := models.GetBillerByCode(c.Ctx.Request.Context(), billerCode)
-
-			logs.Info("About to get network code for service: ", billerCode, " and network: ", req.Network)
+			biller, err := models.GetBillerByCode(ctx, billerCode)
 
 			networkCode := helpers.GetNetworkCode(req.Network, billerCode)
 
@@ -392,10 +384,9 @@ func (c *RequestController) BuyDataBundle() {
 				// Insert in INS Transactions table
 				reqText, err := json.Marshal(tReq)
 				if err != nil {
-					logs.Error("Failed to marshal request text: %v", err)
-					// c.Data["json"] = "Invalid request format"
-					// c.ServeJSON()
-					// return
+					log.Error("failed to marshal data bundle request",
+						"transaction_id", req.TransactionId,
+						"error", err.Error())
 				}
 
 				insTransaction := models.Bil_ins_transactions{
@@ -414,44 +405,48 @@ func (c *RequestController) BuyDataBundle() {
 					Active:                 1,
 				}
 
-				if _, err := models.AddBil_ins_transactions(c.Ctx.Request.Context(), &insTransaction); err != nil {
-					logs.Error("Failed to create INS transaction record: %v", err)
+				if _, err := models.AddBil_ins_transactions(ctx, &insTransaction); err != nil {
+					log.Error("failed to create ins transaction record",
+						"transaction_id", req.TransactionId,
+						"error", err.Error())
 					responseCode = false
 					responseMessage = "Failed to create INS transaction record"
-					// resp := responses.ThirdPartyBillPaymentApiResponse{
-					// 	StatusCode:    responseCode,
-					// 	StatusMessage: responseMessage,
-					// 	Result:        nil,
-					// }
-					// c.Data["json"] = resp
-					// c.ServeJSON()
-					// return
 				}
 
-				// Call the third-party service to process the request
-				logs.Info("Processing bundle request with third-party service: ", tReq)
+				// Call the third-party service to process the request.
+				// NOTE: tReq/reqText (phone, destination, auth key) are NEVER logged.
+				log.Info("processing bundle request with third-party service",
+					"transaction_id", req.TransactionId)
 				if thirdPartyResponse, err := thirdparty.ProcessDataBundlePurchase(&c.Controller, tReq); err == nil {
-					logs.Info("Third-party response received: ", thirdPartyResponse)
+					log.Info("third-party response received",
+						"transaction_id", req.TransactionId,
+						"response_code", thirdPartyResponse.ResponseCode)
 
 					if thirdPartyResponse.ResponseCode == "0001" {
 						// Transaction is pending
 						// Update the transaction status to pending
-						logs.Info("Transaction is pending, updating status to PENDING")
+						log.Info("transaction is pending, updating status to PENDING",
+							"transaction_id", req.TransactionId)
 						responseCode = true
 						responseMessage = "Request is being processed"
-						if status, err := models.GetStatus_codesByCode(c.Ctx.Request.Context(), "PENDING"); err == nil {
+						if status, err := models.GetStatus_codesByCode(ctx, "PENDING"); err == nil {
 							transaction.Status = status
-							if err := models.UpdateBil_transactionsById(c.Ctx.Request.Context(), transaction); err != nil {
-								logs.Error("Failed to update transaction status: %v", err)
+							if err := models.UpdateBil_transactionsById(ctx, transaction); err != nil {
+								log.Error("failed to update transaction status",
+									"transaction_id", req.TransactionId,
+									"error", err.Error())
 								responseCode = false
 								responseMessage = "PENDING:: Failed to update transaction status"
 							} else {
-								logs.Info("Transaction status updated to pending")
+								log.Info("transaction status updated to pending",
+									"transaction_id", req.TransactionId)
 								responseCode = true
 								responseMessage = "Request is being processed"
 							}
 						} else {
-							logs.Error("Failed to get status for pending transaction: %v", err)
+							log.Error("failed to get status for pending transaction",
+								"transaction_id", req.TransactionId,
+								"error", err.Error())
 							responseCode = false
 							responseMessage = "PENDING: Failed to get status for pending transaction"
 						}
@@ -460,20 +455,24 @@ func (c *RequestController) BuyDataBundle() {
 						// Update the transaction status to successful
 						responseCode = true
 						responseMessage = "Request is successful"
-						if status, err := models.GetStatus_codesByCode(c.Ctx.Request.Context(), "SUCCESS"); err == nil {
+						if status, err := models.GetStatus_codesByCode(ctx, "SUCCESS"); err == nil {
 							transaction.Status = status
-							if err := models.UpdateBil_transactionsById(c.Ctx.Request.Context(), transaction); err != nil {
-								logs.Error("Failed to update transaction status: %v", err)
+							if err := models.UpdateBil_transactionsById(ctx, transaction); err != nil {
+								log.Error("failed to update transaction status",
+									"transaction_id", req.TransactionId,
+									"error", err.Error())
 								responseCode = false
 								responseMessage = "SUCCESS:: Failed to update transaction status"
 							} else {
 								// Prepare the response
-								logs.Info("Transaction successful: ", transaction)
+								log.Info("transaction successful", "transaction_id", req.TransactionId)
 								responseCode = true
 								responseMessage = "Transaction successful"
 							}
 						} else {
-							logs.Error("Failed to get status for successful transaction: %v", err)
+							log.Error("failed to get status for successful transaction",
+								"transaction_id", req.TransactionId,
+								"error", err.Error())
 							responseCode = false
 							responseMessage = "SUCCESS:: Failed to get status for successful transaction"
 						}
@@ -482,19 +481,24 @@ func (c *RequestController) BuyDataBundle() {
 						// Update the transaction status to failed
 						responseCode = false
 						responseMessage = "Transaction failed"
-						if status, err := models.GetStatus_codesByCode(c.Ctx.Request.Context(), "FAILED"); err == nil {
+						if status, err := models.GetStatus_codesByCode(ctx, "FAILED"); err == nil {
 							transaction.Status = status
-							if err := models.UpdateBil_transactionsById(c.Ctx.Request.Context(), transaction); err != nil {
-								logs.Error("Failed to update transaction status: %v", err)
+							if err := models.UpdateBil_transactionsById(ctx, transaction); err != nil {
+								log.Error("failed to update transaction status",
+									"transaction_id", req.TransactionId,
+									"error", err.Error())
 								responseCode = false
 								responseMessage = "FAILED:: Failed to update transaction status"
 							} else {
-								logs.Info("Transaction status updated to failed")
+								log.Info("transaction status updated to failed",
+									"transaction_id", req.TransactionId)
 								responseCode = true
 								responseMessage = "Transaction failed"
 							}
 						} else {
-							logs.Error("Failed to get status for failed transaction: %v", err)
+							log.Error("failed to get status for failed transaction",
+								"transaction_id", req.TransactionId,
+								"error", err.Error())
 							responseCode = false
 							responseMessage = "FAILED:: Failed to get status for failed transaction"
 						}
@@ -502,30 +506,33 @@ func (c *RequestController) BuyDataBundle() {
 
 					resText, err := json.Marshal(thirdPartyResponse)
 					if err != nil {
-						logs.Error("Failed to marshal response text: %v", err)
-						// c.Data["json"] = "Invalid request format"
-						// c.ServeJSON()
-						// return
+						log.Error("failed to marshal response text",
+							"transaction_id", req.TransactionId,
+							"error", err.Error())
 					}
-					if v, err := models.GetRequestById(c.Ctx.Request.Context(), transaction.Request.RequestId); err == nil {
+					if v, err := models.GetRequestById(ctx, transaction.Request.RequestId); err == nil {
 						v.RequestResponse = string(resText)
 						v.DateModified = time.Now()
-						if err := models.UpdateRequestById(c.Ctx.Request.Context(), v); err != nil {
-							logs.Error("Failed to update request response: %v", err)
+						if err := models.UpdateRequestById(ctx, v); err != nil {
+							log.Error("failed to update request response",
+								"request_id", strconv.FormatInt(v.RequestId, 10),
+								"error", err.Error())
 							responseCode = false
 							responseMessage = "Success response:: Failed to update request response"
 						} else {
-							logs.Info("Request response updated successfully")
-							logs.Info("Response code: ", responseCode)
+							log.Info("request response updated successfully",
+								"transaction_id", req.TransactionId)
 						}
 					} else {
-						logs.Error("Failed to get request by ID: %v", err)
+						log.Error("failed to get request by id",
+							"transaction_id", req.TransactionId,
+							"error", err.Error())
 					}
 
 					c.Ctx.Output.SetStatus(200)
 					// Prepare the response
 
-					if status, err := models.GetStatus_codesByCode(c.Ctx.Request.Context(), "IN_PROGRESS"); err == nil {
+					if status, err := models.GetStatus_codesByCode(ctx, "IN_PROGRESS"); err == nil {
 						// Create the response object
 						bundleResponse = responses.DataBundleResponseResult{
 							PhoneNumber:       phoneNumber,
@@ -537,9 +544,9 @@ func (c *RequestController) BuyDataBundle() {
 						}
 					}
 
-					logs.Info("Bundle response created: ", bundleResponse)
-					logs.Info("Response code: ", responseCode)
-					logs.Info("Response message: ", responseMessage)
+					log.Info("bundle response built",
+						"transaction_id", req.TransactionId,
+						"status_message", responseMessage)
 					response := responses.DataBundleResponse{
 						StatusCode:    responseCode,
 						StatusMessage: responseMessage,
@@ -547,7 +554,9 @@ func (c *RequestController) BuyDataBundle() {
 					}
 					c.Data["json"] = response
 				} else {
-					logs.Error("Failed to process third-party request: %v", err)
+					log.Error("failed to process third-party request",
+						"transaction_id", req.TransactionId,
+						"error", err.Error())
 					responseCode = false
 					responseMessage = "Failed to process third-party request"
 					resp := responses.DataBundleResponse{
@@ -558,7 +567,9 @@ func (c *RequestController) BuyDataBundle() {
 					c.Data["json"] = resp
 				}
 			} else {
-				logs.Error("Failed to create transaction record: %v", err)
+				log.Error("failed to create transaction record",
+					"transaction_id", req.TransactionId,
+					"error", err.Error())
 				responseCode = false
 				responseMessage = "Failed to create transaction record"
 				resp := responses.DataBundleResponse{
@@ -569,7 +580,9 @@ func (c *RequestController) BuyDataBundle() {
 				c.Data["json"] = resp
 			}
 		} else {
-			logs.Error("Failed to get corporate info: %v", err)
+			log.Error("failed to get corporate info",
+				"transaction_id", req.TransactionId,
+				"error", err.Error())
 			responseCode = false
 			responseMessage = "Failed to get corporate info"
 		}
@@ -581,9 +594,9 @@ func (c *RequestController) BuyDataBundle() {
 	}
 	c.Data["json"] = response
 
-	// NOTE: response bodies are never logged (PII / secrets). Log status only.
-	logging.L(c.Ctx.Request.Context()).Info("buy airtime response sent",
-		slog.Int("status", c.Ctx.ResponseWriter.Status))
+	log.Info("response sent",
+		"transaction_id", req.TransactionId,
+		"status_message", responseMessage)
 	c.ServeJSON()
 }
 
@@ -604,23 +617,24 @@ func (c *RequestController) GetBundles() {
 	phoneNumber := c.Ctx.Input.Header("PhoneNumber")
 	sourceSystem := c.Ctx.Input.Header("SourceSystem")
 	clientId := c.Ctx.Input.Header("ClientId")
+	ctx := c.Ctx.Request.Context()
+	log := trace.Logger(ctx, tracectx.ServiceName)
 	// id, _ := strconv.ParseInt(idStr, 0, 64)
 	// var network string
-	logs.Info("Request received")
-	logs.Info("Customer's Phone number is ", phoneNumber)
-	logs.Info("Source system is ", sourceSystem)
+	// NOTE: phone numbers and the third-party auth key are NEVER logged.
+	log.Info("get bundles request received", "source_system", sourceSystem)
 
 	// if sourceSystemQuery != "" {
 	// 	sourceSystemQuery = sourceSystemQuery + ","
 	// }
 	// sourceSystemQuery = sourceSystemQuery + "Operator__operator_name:" + sourceSystem
 
-	// logs.Info("About to query with source system ", sourceSystemQuery)
+	// log.Info("about to query with source system", "source_system", sourceSystem)
 	// if v := sourceSystemQuery; v != "" {
 	// 	for _, cond := range strings.Split(v, ",") {
 	// 		kv := strings.SplitN(cond, ":", 2)
 	// 		if len(kv) != 2 {
-	// 			logs.Error("Invalid query key/value pair")
+	// 			log.Error("invalid query key/value pair")
 	// 			c.Data["json"] = errors.New("error: invalid query key/value pair")
 	// 			c.ServeJSON()
 	// 			return
@@ -635,16 +649,12 @@ func (c *RequestController) GetBundles() {
 
 	statusCode := "PENDING"
 
-	logs.Info("About to go fetch networks")
-
 	networkIdStr := c.Ctx.Input.Param(":networkId")
 	networkId, err := strconv.ParseInt(networkIdStr, 10, 64)
 	if err != nil {
-		logs.Error("Error converting network ID ", err)
+		log.Error("error converting network id", "error", err.Error())
 	}
 	destinationPhoneNumber := c.Ctx.Input.Param(":destinationPhoneNumber")
-	logs.Info("Network ID is ", networkIdStr)
-	// NOTE: phone numbers are PII and must never be logged.
 	proceed := false
 	service := models.Services{}
 	serviceName := "DATA_BUNDLE"
@@ -652,7 +662,7 @@ func (c *RequestController) GetBundles() {
 		service = *service_
 		proceed = true
 	} else {
-		logs.Error("Failed to get service: %v", err)
+		log.Error("failed to get service", "error", err.Error())
 		responseCode = false
 		responseMessage = "Failed to get service"
 		c.Data["json"] = responses.GetBundlesResponse{
@@ -667,14 +677,13 @@ func (c *RequestController) GetBundles() {
 	if proceed {
 		proceed = false
 		if network_, err := models.GetNetworksById(networkId); err != nil {
-			logs.Error("An error occurred getting networks... ", err.Error())
+			log.Error("an error occurred getting networks", "error", err.Error())
 			c.Data["json"] = err.Error()
-			logs.Info("About to check for the code:: ", networkIdStr+"_"+service.ServiceCode)
-			if network_, err := models.GetNetworksByCode(c.Ctx.Request.Context(), networkIdStr+"_"+service.ServiceCode); err != nil {
-				logs.Error("An error occurred getting networks... ", err.Error())
+			if network_, err := models.GetNetworksByCode(ctx, networkIdStr+"_"+service.ServiceCode); err != nil {
+				log.Error("an error occurred getting networks", "error", err.Error())
 				c.Data["json"] = err.Error()
 			} else {
-				logs.Info("Network found by code: ", network_)
+				log.Info("network found by code", "network_code", network_.NetworkCode)
 				network = *network_
 				proceed = true
 
@@ -686,10 +695,8 @@ func (c *RequestController) GetBundles() {
 	}
 
 	if proceed {
-		logs.Info("Getting customer by phone number ", phoneNumber)
 		if cust, err := models.GetCustomerByPhoneNumber(phoneNumber); err == nil {
-			logs.Info("Checking status code")
-			if status, err := models.GetStatus_codesByCode(c.Ctx.Request.Context(), statusCode); err == nil {
+			if status, err := models.GetStatus_codesByCode(ctx, statusCode); err == nil {
 				serviceName := "FETCH"
 				if service, err := models.GetServicesByName(serviceName); err == nil {
 					v := models.Request{
@@ -703,30 +710,10 @@ func (c *RequestController) GetBundles() {
 						DateCreated:     time.Now(),
 						DateModified:    time.Now(),
 					}
-					if _, err := models.AddRequest(&v); err == nil {
+					if _, err := models.AddRequest(ctx, &v); err == nil {
 						// Assuming the networkId is passed as a query parameter
-
-						// networkId, err := strconv.ParseInt(networkIdStr, 10, 64)
-						// if err != nil {
-						// 	c.Data["json"] = "Invalid network ID"
-						// 	c.ServeJSON()
-						// 	return
-						// }
-						// thirdPartyNetworkId := ""
-						// for _, n := range networks {
-						// 	network, ok := n.(models.Networks)
-						// 	if !ok {
-						// 		continue
-						// 	}
-						// 	if network.NetworkId == networkId {
-						// 		// Get bundles for the network
-						// 		thirdPartyNetworkId = network.NetworkReferenceId
-						// 		break
-						// 	}
-						// }
-						logs.Info("Checking for client ID ", clientId)
 						clientId_, _ := strconv.ParseInt(clientId, 10, 64)
-						if corpInfo, err := models.GetCorporateinfoById(c.Ctx.Request.Context(), clientId_); err == nil {
+						if corpInfo, err := models.GetCorporateinfoById(ctx, clientId_); err == nil {
 							thirdPartyNetworkId := network.NetworkReferenceId
 
 							// call the third-party service to get bundles
@@ -737,7 +724,8 @@ func (c *RequestController) GetBundles() {
 							}
 							// networkCode := helpers.GetNetworkCode(req.Network, service.ServiceCode)
 							authkey := helpers.ConvertToBase64(corpInfo.ApiId + ":" + corpInfo.ApiKey)
-							logs.Info("Fetching bundles for network ID: ", thirdPartyNetworkId, " Auth key is ", authkey)
+							// NOTE: the auth key is a SECRET and is never logged.
+							log.Info("fetching bundles for network", "network_ref", thirdPartyNetworkId)
 							bundles, err := thirdparty.GetDataBundles(&c.Controller, thirdPartyNetworkId, destinationPhoneNumber, corpInfo.PrepaidId, authkey)
 
 							if err == nil {
@@ -747,7 +735,8 @@ func (c *RequestController) GetBundles() {
 									responseCode = true
 									responseMessage = "Request is successful"
 									// Prepare the response
-									logs.Info("Bundles fetched successfully: ", bundles)
+									log.Info("bundles fetched successfully",
+										"response_code", bundles.ResponseCode)
 									resp := responses.GetBundlesResponse{
 										StatusCode:    responseCode,
 										StatusMessage: responseMessage,
@@ -759,7 +748,10 @@ func (c *RequestController) GetBundles() {
 									// Update the transaction status to failed
 									responseCode = false
 									responseMessage = "Transaction failed"
-									logs.Error("Failed to fetch bundles: ", bundles.Message)
+									// NOTE: bundles.Message may echo the destination
+									// phone number — only the response code is logged.
+									log.Error("failed to fetch bundles",
+										"response_code", bundles.ResponseCode)
 									// c.Data["json"] = bundles
 									resp := responses.GetBundlesResponse{
 										StatusCode:    responseCode,
@@ -769,7 +761,7 @@ func (c *RequestController) GetBundles() {
 									c.Data["json"] = resp
 								}
 							} else {
-								logs.Error("Failed to fetch bundles: %v", err)
+								log.Error("failed to fetch bundles", "error", err.Error())
 								responseCode = false
 								responseMessage = "Failed to fetch bundles"
 								c.Data["json"] = responses.GetBundlesResponse{
@@ -779,12 +771,12 @@ func (c *RequestController) GetBundles() {
 								}
 							}
 						} else {
-							logs.Error("Failed to get corporate info: %v", err)
+							log.Error("failed to get corporate info", "error", err.Error())
 							responseCode = false
 							responseMessage = "Failed to get corporate info"
 						}
 					} else {
-						logs.Error("Adding request failed: %v", err)
+						log.Error("adding request failed", "error", err.Error())
 						responseCode = false
 						responseMessage = "Failed to add request"
 						resp := responses.GetBundlesResponse{
@@ -795,7 +787,7 @@ func (c *RequestController) GetBundles() {
 						c.Data["json"] = resp
 					}
 				} else {
-					logs.Error("Failed to get service: %v", err)
+					log.Error("failed to get service", "error", err.Error())
 					responseCode = false
 					responseMessage = "Failed to get service"
 					c.Data["json"] = responses.GetBundlesResponse{
@@ -806,7 +798,7 @@ func (c *RequestController) GetBundles() {
 
 				}
 			} else {
-				logs.Error("Failed to create transaction record: %v", err)
+				log.Error("failed to create transaction record", "error", err.Error())
 				responseCode = false
 				responseMessage = "Failed to create transaction record"
 				resp := responses.GetBundlesResponse{
@@ -817,7 +809,7 @@ func (c *RequestController) GetBundles() {
 				c.Data["json"] = resp
 			}
 		} else {
-			logs.Error("Customer not found: %v", err)
+			log.Error("customer not found", "error", err.Error())
 			responseCode = false
 			responseMessage = "Failed to create transaction record"
 			resp := responses.GetBundlesResponse{
@@ -828,7 +820,9 @@ func (c *RequestController) GetBundles() {
 			c.Data["json"] = resp
 		}
 	} else {
-		logs.Error("Failed to get networks: %v", err)
+		// NOTE: the outer err here may be nil (e.g. network-id parse succeeded but
+		// a lookup inside the branch failed) — do not dereference it.
+		log.Error("failed to get networks")
 		responseCode = false
 		responseMessage = "Failed to get networks"
 		c.Data["json"] = responses.GetBundlesResponse{
@@ -921,7 +915,9 @@ func (c *RequestController) BilTransactions() {
 
 	bilTransactions := []*responses.BilTransactionsData{}
 
-	l, err := models.GetAllBil_ins_transactions(query, fields, sortby, order, offset, limit)
+	// NOTE: full records (which contain sender/recipient phone numbers) are
+	// NEVER logged — only the mapped response is returned to the client.
+	l, err := models.GetAllBil_ins_transactions(c.Ctx.Request.Context(), query, fields, sortby, order, offset, limit)
 	if err != nil {
 		c.Data["json"] = err.Error()
 
@@ -930,10 +926,8 @@ func (c *RequestController) BilTransactions() {
 	} else {
 		if len(l) > 0 {
 			for _, record := range l {
-				logs.Info("Record: ", record)
 				bilTxn, ok := record.(models.Bil_ins_transactions)
 				if ok {
-					logs.Info("Bil_ins_transaction: %+v", bilTxn)
 					bilTransaction := responses.BilTransactionsData{
 						TransactionId:        bilTxn.BilInsTransactionId,
 						TransactionRefNumber: bilTxn.BilTransactionId.TransactionRefNumber,

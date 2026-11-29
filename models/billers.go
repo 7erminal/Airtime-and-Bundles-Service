@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/beego/beego/v2/client/orm"
+
+	"airtime_payment_service/internal/tracectx"
 )
 
 type Billers struct {
@@ -51,7 +53,7 @@ func GetBillersById(id int64) (v *Billers, err error) {
 // GetBillersById retrieves Billers by Id. Returns error if
 // Id doesn't exist
 func GetBillerByCode(ctx context.Context, code string) (v *Billers, err error) {
-	ctx, cancel := dbCtx(ctx, false)
+	ctx, cancel := tracectx.ReadCtx(ctx)
 	defer cancel()
 	o := orm.NewOrmWithContext(ctx)
 	v = &Billers{BillerCode: code}

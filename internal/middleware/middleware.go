@@ -12,7 +12,6 @@
 package middleware
 
 import (
-	"context"
 	"log/slog"
 	"net"
 	"net/http"
@@ -33,7 +32,7 @@ const serviceName = logging.ServiceName
 // filter and the safe panic recover installed. Call this instead of beego.Run().
 func RunWithMiddleWares(addr ...string) {
 	// Disable beego's built-in access logs so we emit exactly one access line.
-	beego.BConfig.WebConfig.AccessLogs = false
+	beego.BConfig.Log.AccessLogs = false
 
 	// Safe panic recovery with a structured envelope.
 	beego.BConfig.RecoverPanic = true

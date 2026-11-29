@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/beego/beego/v2/client/orm"
+
+	"airtime_payment_service/internal/tracectx"
 )
 
 type Bil_transactions struct {
@@ -49,7 +51,7 @@ func init() {
 // AddBil_transactions insert a new Bil_transactions into database and returns
 // last inserted Id on success.
 func AddBil_transactions(ctx context.Context, m *Bil_transactions) (id int64, err error) {
-	ctx, cancel := dbCtx(ctx, true)
+	ctx, cancel := tracectx.WriteCtx(ctx)
 	defer cancel()
 	o := orm.NewOrmWithContext(ctx)
 	id, err = o.Insert(m)
@@ -68,7 +70,7 @@ func GetBil_transactionsById(id int64) (v *Bil_transactions, err error) {
 }
 
 func GetBil_transactionsByTransactionRefNum(ctx context.Context, id string) (v *Bil_transactions, err error) {
-	ctx, cancel := dbCtx(ctx, false)
+	ctx, cancel := tracectx.ReadCtx(ctx)
 	defer cancel()
 	o := orm.NewOrmWithContext(ctx)
 	v = &Bil_transactions{TransactionRefNumber: id}
@@ -155,7 +157,7 @@ func GetAllBil_transactions(query map[string]string, fields []string, sortby []s
 // UpdateBil_transactions updates Bil_transactions by Id and returns error if
 // the record to be updated doesn't exist
 func UpdateBil_transactionsById(ctx context.Context, m *Bil_transactions) (err error) {
-	ctx, cancel := dbCtx(ctx, true)
+	ctx, cancel := tracectx.WriteCtx(ctx)
 	defer cancel()
 	o := orm.NewOrmWithContext(ctx)
 	v := Bil_transactions{TransactionId: m.TransactionId}
