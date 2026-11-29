@@ -50,6 +50,9 @@ func main() {
 	logs.Register("slog", func() logs.Logger { return &middleware.SlogAdapter{} })
 	logs.SetLogger("slog", "")
 
+	// ORM debugging off; never enable in production (leaks SQL and row data).
+	orm.Debug = false
+
 	orm.RegisterDataBase("default", "mysql", sqlConn)
 
 	// Panic recovery: log with trace IDs + stack, return standard 500 envelope.

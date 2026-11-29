@@ -61,7 +61,7 @@ func NewWrap() func(http.Handler) http.Handler {
 				UpstreamDuration: st.UpstreamDuration,
 				Duration:         time.Since(start),
 				Bytes:            rec.bytes,
-				RemoteIP:         clientIP(r),
+				RemoteIP:         clientIPFromRequest(r),
 				UserAgent:        r.UserAgent(),
 				Status:           status,
 				Outcome:          st.Outcome,
@@ -122,7 +122,7 @@ func (w *responseRecorder) Flush() {
 
 // clientIP returns the best-effort client IP, preferring the first X-Forwarded-For
 // hop and falling back to the connection remote address.
-func clientIP(r *http.Request) string {
+func clientIPFromRequest(r *http.Request) string {
 	if fwd := r.Header.Get("X-Forwarded-For"); fwd != "" {
 		if idx := strings.IndexByte(fwd, ','); idx >= 0 {
 			return strings.TrimSpace(fwd[:idx])

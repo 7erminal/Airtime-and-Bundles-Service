@@ -50,8 +50,10 @@ func init() {
 
 // AddBil_transactions insert a new Bil_transactions into database and returns
 // last inserted Id on success.
-func AddBil_transactions(m *Bil_transactions) (id int64, err error) {
-	o := orm.NewOrm()
+func AddBil_transactions(ctx context.Context, m *Bil_transactions) (id int64, err error) {
+	ctx, cancel := tracectx.WriteCtx(ctx)
+	defer cancel()
+	o := orm.NewOrmWithContext(ctx)
 	id, err = o.Insert(m)
 	return
 }

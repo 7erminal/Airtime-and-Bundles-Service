@@ -34,7 +34,7 @@ func (c *TransactionsController) URLMapping() {
 func (c *TransactionsController) Post() {
 	var v models.Bil_transactions
 	json.Unmarshal(c.Ctx.Input.RequestBody, &v)
-	if _, err := models.AddBil_transactions(&v); err == nil {
+	if _, err := models.AddBil_transactions(c.Ctx.Request.Context(), &v); err == nil {
 		c.Ctx.Output.SetStatus(201)
 		c.Data["json"] = v
 	} else {

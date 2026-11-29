@@ -2,11 +2,17 @@ module airtime_payment_service
 
 go 1.22
 
-require github.com/beego/beego/v2 v2.3.8
-
-require github.com/google/uuid v1.6.0
+require (
+	github.com/beego/beego/v2 v2.3.8
+	github.com/google/uuid v1.6.0
+	github.com/msys/go-common v0.0.0
+)
 
 require github.com/smartystreets/goconvey v1.8.1
+
+// Pinned, byte-identical copy of the gateway's shared tracing module. See
+// go-common/trace/README.md. To consume the real module, remove this replace.
+replace github.com/msys/go-common => ./go-common
 
 require (
 	filippo.io/edwards25519 v1.1.0 // indirect
