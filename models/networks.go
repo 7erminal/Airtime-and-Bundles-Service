@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -8,6 +9,8 @@ import (
 	"time"
 
 	"github.com/beego/beego/v2/client/orm"
+
+	"airtime_payment_service/internal/tracectx"
 )
 
 type Networks struct {
@@ -47,8 +50,10 @@ func GetNetworksById(id int64) (v *Networks, err error) {
 	return nil, err
 }
 
-func GetNetworksByCode(code string) (v *Networks, err error) {
-	o := orm.NewOrm()
+func GetNetworksByCode(ctx context.Context, code string) (v *Networks, err error) {
+	ctx, cancel := tracectx.ReadCtx(ctx)
+	defer cancel()
+	o := orm.NewOrmWithContext(ctx)
 	v = &Networks{NetworkCode: code}
 	if err = o.QueryTable(new(Networks)).Filter("NetworkCode", code).RelatedSel().One(v); err == nil {
 		return v, nil

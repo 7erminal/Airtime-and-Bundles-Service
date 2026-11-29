@@ -138,7 +138,7 @@ func (c *TransactionsController) Put() {
 	id, _ := strconv.ParseInt(idStr, 0, 64)
 	v := models.Bil_transactions{TransactionId: id}
 	json.Unmarshal(c.Ctx.Input.RequestBody, &v)
-	if err := models.UpdateBil_transactionsById(&v); err == nil {
+	if err := models.UpdateBil_transactionsById(c.Ctx.Request.Context(), &v); err == nil {
 		c.Data["json"] = "OK"
 	} else {
 		c.Data["json"] = err.Error()

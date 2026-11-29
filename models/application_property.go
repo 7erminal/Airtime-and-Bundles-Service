@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -8,6 +9,8 @@ import (
 	"time"
 
 	"github.com/beego/beego/v2/client/orm"
+
+	"airtime_payment_service/internal/tracectx"
 )
 
 type Application_property struct {
@@ -48,8 +51,10 @@ func GetApplication_propertyById(id int64) (v *Application_property, err error) 
 	return nil, err
 }
 
-func GetApplication_propertyByCode(code string) (v *Application_property, err error) {
-	o := orm.NewOrm()
+func GetApplication_propertyByCode(ctx context.Context, code string) (v *Application_property, err error) {
+	ctx, cancel := tracectx.ReadCtx(ctx)
+	defer cancel()
+	o := orm.NewOrmWithContext(ctx)
 	v = &Application_property{PropertyCode: code}
 	if err = o.QueryTable(new(Application_property)).Filter("PropertyCode", code).RelatedSel().One(v); err == nil {
 		return v, nil
