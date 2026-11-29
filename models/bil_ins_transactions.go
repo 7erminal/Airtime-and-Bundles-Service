@@ -1,6 +1,7 @@
 package models
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"reflect"
@@ -8,6 +9,8 @@ import (
 	"time"
 
 	"github.com/beego/beego/v2/client/orm"
+
+	"airtime_payment_service/internal/tracectx"
 )
 
 type Bil_ins_transactions struct {
@@ -34,8 +37,10 @@ func init() {
 
 // AddBil_ins_transactions insert a new Bil_ins_transactions into database and returns
 // last inserted Id on success.
-func AddBil_ins_transactions(m *Bil_ins_transactions) (id int64, err error) {
-	o := orm.NewOrm()
+func AddBil_ins_transactions(ctx context.Context, m *Bil_ins_transactions) (id int64, err error) {
+	ctx, cancel := tracectx.WriteCtx(ctx)
+	defer cancel()
+	o := orm.NewOrmWithContext(ctx)
 	id, err = o.Insert(m)
 	return
 }
@@ -53,9 +58,11 @@ func GetBil_ins_transactionsById(id int64) (v *Bil_ins_transactions, err error) 
 
 // GetAllBil_ins_transactions retrieves all Bil_ins_transactions matches certain condition. Returns empty list if
 // no records exist
-func GetAllBil_ins_transactions(query map[string]string, fields []string, sortby []string, order []string,
+func GetAllBil_ins_transactions(ctx context.Context, query map[string]string, fields []string, sortby []string, order []string,
 	offset int64, limit int64) (ml []interface{}, err error) {
-	o := orm.NewOrm()
+	ctx, cancel := tracectx.ReadCtx(ctx)
+	defer cancel()
+	o := orm.NewOrmWithContext(ctx)
 	qs := o.QueryTable(new(Bil_ins_transactions))
 	// query k=v
 	for k, v := range query {
@@ -158,8 +165,10 @@ func GetAllBil_ins_transactions(query map[string]string, fields []string, sortby
 
 // UpdateBil_ins_transactions updates Bil_ins_transactions by Id and returns error if
 // the record to be updated doesn't exist
-func UpdateBil_ins_transactionsById(m *Bil_ins_transactions) (err error) {
-	o := orm.NewOrm()
+func UpdateBil_ins_transactionsById(ctx context.Context, m *Bil_ins_transactions) (err error) {
+	ctx, cancel := tracectx.WriteCtx(ctx)
+	defer cancel()
+	o := orm.NewOrmWithContext(ctx)
 	v := Bil_ins_transactions{BilInsTransactionId: m.BilInsTransactionId}
 	// ascertain id exists in the database
 	if err = o.Read(&v); err == nil {
