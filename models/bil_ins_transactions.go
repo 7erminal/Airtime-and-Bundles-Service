@@ -40,8 +40,8 @@ func init() {
 func AddBil_ins_transactions(ctx context.Context, m *Bil_ins_transactions) (id int64, err error) {
 	ctx, cancel := tracectx.WriteCtx(ctx)
 	defer cancel()
-	o := orm.NewOrmWithContext(ctx)
-	id, err = o.Insert(m)
+	o := orm.NewOrm()
+	id, err = o.InsertWithCtx(ctx, m)
 	return
 }
 
@@ -62,8 +62,8 @@ func GetAllBil_ins_transactions(ctx context.Context, query map[string]string, fi
 	offset int64, limit int64) (ml []interface{}, err error) {
 	ctx, cancel := tracectx.ReadCtx(ctx)
 	defer cancel()
-	o := orm.NewOrmWithContext(ctx)
-	qs := o.QueryTable(new(Bil_ins_transactions))
+	o := orm.NewOrm()
+	qs := o.QueryTableWithCtx(ctx, new(Bil_ins_transactions))
 	// query k=v
 	for k, v := range query {
 		// rewrite dot-notation to Object__Attribute
@@ -168,12 +168,12 @@ func GetAllBil_ins_transactions(ctx context.Context, query map[string]string, fi
 func UpdateBil_ins_transactionsById(ctx context.Context, m *Bil_ins_transactions) (err error) {
 	ctx, cancel := tracectx.WriteCtx(ctx)
 	defer cancel()
-	o := orm.NewOrmWithContext(ctx)
+	o := orm.NewOrm()
 	v := Bil_ins_transactions{BilInsTransactionId: m.BilInsTransactionId}
 	// ascertain id exists in the database
-	if err = o.Read(&v); err == nil {
+	if err = o.ReadWithCtx(ctx, &v); err == nil {
 		var num int64
-		if num, err = o.Update(m); err == nil {
+		if num, err = o.UpdateWithCtx(ctx, m); err == nil {
 			fmt.Println("Number of records updated in database:", num)
 		}
 	}

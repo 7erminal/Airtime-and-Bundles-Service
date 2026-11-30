@@ -149,13 +149,19 @@ CORS `AllowHeaders`/`ExposeHeaders` now also include the three trace headers (ad
 
 ## 8. Tests added (and how to run them)
 
-> Go is not installed in this sandbox — run locally (Go **1.24+** on servers):
+> Verified locally with Go 1.22.5 (`go build .`, `go vet ./...`, `go test ./...` all green except the pre-existing `tests/default_test.go` below). Run:
 
 ```bash
 go mod tidy          # fills go.sum with github.com/google/uuid
-go build ./...
-go test ./...
+go build .           # builds the app: root package + everything it imports
+go test ./...        # compiles and tests every package
+# to build literally every package except bee's migration runner:
+go build $(go list ./... | grep -vE '/(database/migrations|tests)$')
 ```
+
+> **Why not plain `go build ./...`:** `database/migrations/` is `package main` *without* `func main` **by design** — `bee migrate` writes a temporary `m.go` containing `main`, builds, runs, then deletes it (see bee's `cmd/commands/migrate/migrate.go`). A permanent `func main` there would break `bee migrate` with a redeclaration error, so `go build ./...` reports `function main is undeclared in the main package`. This is pre-existing and unrelated to this change; `go test ./...` and `go vet ./...` are unaffected.
+
+> **ORM context note (beego v2.3.8):** there is no `orm.NewOrmWithContext` in this beego version. The threaded contexts reach the driver through `o.InsertWithCtx(ctx, …)` / `o.UpdateWithCtx(ctx, …)` / `o.ReadWithCtx(ctx, …)` on `orm.NewOrm()`. `QueryTableWithCtx(ctx, …)` exists but **ignores** its context argument in v2.3.8 (queryset terminals `One`/`All`/`Count` are not context-aware), so read-path timeouts via `ReadCtx` are bookkeeping-only on queryset reads.
 
 | Test | Covers |
 |---|---|

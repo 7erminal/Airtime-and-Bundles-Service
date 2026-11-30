@@ -70,7 +70,7 @@ func ProcessDataBundlePurchase(c *beego.Controller, req requests.DataBundleThird
 		log.Info("data bundle provider response",
 			"client_reference", req.ClientReference,
 			"response_code", data.ResponseCode,
-			"provider_reference", data.ClientReference)
+			"provider_reference", data.Data.ClientReference)
 	}
 	return data, nil
 }

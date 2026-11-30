@@ -50,9 +50,9 @@ func GetStatus_codesById(id int64) (v *Status_codes, err error) {
 func GetStatus_codesByCode(ctx context.Context, code string) (v *Status_codes, err error) {
 	ctx, cancel := tracectx.ReadCtx(ctx)
 	defer cancel()
-	o := orm.NewOrmWithContext(ctx)
+	o := orm.NewOrm()
 	v = &Status_codes{StatusCode: code}
-	if err = o.QueryTable(new(Status_codes)).Filter("StatusCode", code).RelatedSel().One(v); err == nil {
+	if err = o.QueryTableWithCtx(ctx, new(Status_codes)).Filter("StatusCode", code).RelatedSel().One(v); err == nil {
 		return v, nil
 	}
 	return nil, err
