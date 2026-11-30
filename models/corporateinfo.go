@@ -51,9 +51,9 @@ func AddCorporateinfo(m *Corporateinfo) (id int64, err error) {
 func GetCorporateinfoById(ctx context.Context, id int64) (v *Corporateinfo, err error) {
 	ctx, cancel := tracectx.ReadCtx(ctx)
 	defer cancel()
-	o := orm.NewOrmWithContext(ctx)
+	o := orm.NewOrm()
 	v = &Corporateinfo{Id: id}
-	if err = o.QueryTable(new(Corporateinfo)).Filter("Id", id).RelatedSel().One(v); err == nil {
+	if err = o.QueryTableWithCtx(ctx, new(Corporateinfo)).Filter("Id", id).RelatedSel().One(v); err == nil {
 		return v, nil
 	}
 	return nil, err

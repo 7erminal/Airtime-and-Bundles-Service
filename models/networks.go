@@ -53,9 +53,9 @@ func GetNetworksById(id int64) (v *Networks, err error) {
 func GetNetworksByCode(ctx context.Context, code string) (v *Networks, err error) {
 	ctx, cancel := tracectx.ReadCtx(ctx)
 	defer cancel()
-	o := orm.NewOrmWithContext(ctx)
+	o := orm.NewOrm()
 	v = &Networks{NetworkCode: code}
-	if err = o.QueryTable(new(Networks)).Filter("NetworkCode", code).RelatedSel().One(v); err == nil {
+	if err = o.QueryTableWithCtx(ctx, new(Networks)).Filter("NetworkCode", code).RelatedSel().One(v); err == nil {
 		return v, nil
 	}
 	return nil, err

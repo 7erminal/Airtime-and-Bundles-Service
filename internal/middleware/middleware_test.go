@@ -22,7 +22,7 @@ import (
 func captureLogs(t *testing.T) func() *bytes.Buffer {
 	t.Helper()
 	prev := slog.Default()
-	buf := &bytes.NewBuffer(nil)
+	buf := bytes.NewBuffer(nil) // already a *bytes.Buffer
 	slog.SetDefault(slog.New(slog.NewJSONHandler(buf, nil)))
 	return func() *bytes.Buffer {
 		slog.SetDefault(prev)

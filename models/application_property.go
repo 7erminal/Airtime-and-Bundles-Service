@@ -54,9 +54,9 @@ func GetApplication_propertyById(id int64) (v *Application_property, err error) 
 func GetApplication_propertyByCode(ctx context.Context, code string) (v *Application_property, err error) {
 	ctx, cancel := tracectx.ReadCtx(ctx)
 	defer cancel()
-	o := orm.NewOrmWithContext(ctx)
+	o := orm.NewOrm()
 	v = &Application_property{PropertyCode: code}
-	if err = o.QueryTable(new(Application_property)).Filter("PropertyCode", code).RelatedSel().One(v); err == nil {
+	if err = o.QueryTableWithCtx(ctx, new(Application_property)).Filter("PropertyCode", code).RelatedSel().One(v); err == nil {
 		return v, nil
 	}
 	return nil, err

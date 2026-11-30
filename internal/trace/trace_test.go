@@ -141,7 +141,9 @@ func TestStripInternalHeaders_DirectFacing(t *testing.T) {
 		Host:       "gw.example.com",
 	}
 	StripInternalHeaders(r, nil)
-	for _, k := range []string{"X-B3-Traceid", "X-Internal-Foo", "X-User-Id", "X-Auth-Token", "Traceparent", "True-Client-Ip", "X-Forwarded-Host"} {
+	// X-Forwarded-Host is intentionally absent here: for an untrusted peer it is
+	// deleted and then re-set to r.Host (asserted below), never left empty.
+	for _, k := range []string{"X-B3-Traceid", "X-Internal-Foo", "X-User-Id", "X-Auth-Token", "Traceparent", "True-Client-Ip"} {
 		if r.Header.Get(k) != "" {
 			t.Fatalf("header %s should have been stripped, got %q", k, r.Header.Get(k))
 		}

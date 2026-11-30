@@ -40,8 +40,8 @@ func init() {
 func AddRequest(ctx context.Context, m *Request) (id int64, err error) {
 	ctx, cancel := tracectx.WriteCtx(ctx)
 	defer cancel()
-	o := orm.NewOrmWithContext(ctx)
-	id, err = o.Insert(m)
+	o := orm.NewOrm()
+	id, err = o.InsertWithCtx(ctx, m)
 	return
 }
 
@@ -50,9 +50,9 @@ func AddRequest(ctx context.Context, m *Request) (id int64, err error) {
 func GetRequestById(ctx context.Context, id int64) (v *Request, err error) {
 	ctx, cancel := tracectx.ReadCtx(ctx)
 	defer cancel()
-	o := orm.NewOrmWithContext(ctx)
+	o := orm.NewOrm()
 	v = &Request{RequestId: id}
-	if err = o.QueryTable(new(Request)).Filter("RequestId", id).RelatedSel().One(v); err == nil {
+	if err = o.QueryTableWithCtx(ctx, new(Request)).Filter("RequestId", id).RelatedSel().One(v); err == nil {
 		return v, nil
 	}
 	return nil, err
@@ -137,12 +137,12 @@ func GetAllRequest(query map[string]string, fields []string, sortby []string, or
 func UpdateRequestById(ctx context.Context, m *Request) (err error) {
 	ctx, cancel := tracectx.WriteCtx(ctx)
 	defer cancel()
-	o := orm.NewOrmWithContext(ctx)
+	o := orm.NewOrm()
 	v := Request{RequestId: m.RequestId}
 	// ascertain id exists in the database
-	if err = o.Read(&v); err == nil {
+	if err = o.ReadWithCtx(ctx, &v); err == nil {
 		var num int64
-		if num, err = o.Update(m); err == nil {
+		if num, err = o.UpdateWithCtx(ctx, m); err == nil {
 			fmt.Println("Number of records updated in database:", num)
 		}
 	}

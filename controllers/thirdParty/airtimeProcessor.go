@@ -70,7 +70,7 @@ func ProcessAirtime(c *beego.Controller, req requests.AirtimeThirdPartyRequest) 
 		log.Info("airtime provider response",
 			"transaction_id", req.TransactionId,
 			"response_code", data.ResponseCode,
-			"provider_reference", data.ClientReference)
+			"provider_reference", data.Data.ClientReference)
 	}
 	return data, nil
 }

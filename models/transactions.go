@@ -70,9 +70,9 @@ func GetBil_transactionsById(id int64) (v *Bil_transactions, err error) {
 func GetBil_transactionsByTransactionRefNum(ctx context.Context, id string) (v *Bil_transactions, err error) {
 	ctx, cancel := tracectx.ReadCtx(ctx)
 	defer cancel()
-	o := orm.NewOrmWithContext(ctx)
+	o := orm.NewOrm()
 	v = &Bil_transactions{TransactionRefNumber: id}
-	if err = o.QueryTable(new(Bil_transactions)).Filter("TransactionRefNumber", id).RelatedSel().One(v); err == nil {
+	if err = o.QueryTableWithCtx(ctx, new(Bil_transactions)).Filter("TransactionRefNumber", id).RelatedSel().One(v); err == nil {
 		return v, nil
 	}
 	return nil, err
@@ -157,12 +157,12 @@ func GetAllBil_transactions(query map[string]string, fields []string, sortby []s
 func UpdateBil_transactionsById(ctx context.Context, m *Bil_transactions) (err error) {
 	ctx, cancel := tracectx.WriteCtx(ctx)
 	defer cancel()
-	o := orm.NewOrmWithContext(ctx)
+	o := orm.NewOrm()
 	v := Bil_transactions{TransactionId: m.TransactionId}
 	// ascertain id exists in the database
-	if err = o.Read(&v); err == nil {
+	if err = o.ReadWithCtx(ctx, &v); err == nil {
 		var num int64
-		if num, err = o.Update(m); err == nil {
+		if num, err = o.UpdateWithCtx(ctx, m); err == nil {
 			fmt.Println("Number of records updated in database:", num)
 		}
 	}

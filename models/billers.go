@@ -55,9 +55,9 @@ func GetBillersById(id int64) (v *Billers, err error) {
 func GetBillerByCode(ctx context.Context, code string) (v *Billers, err error) {
 	ctx, cancel := tracectx.ReadCtx(ctx)
 	defer cancel()
-	o := orm.NewOrmWithContext(ctx)
+	o := orm.NewOrm()
 	v = &Billers{BillerCode: code}
-	if err = o.QueryTable(new(Billers)).Filter("BillerCode", code).RelatedSel().One(v); err == nil {
+	if err = o.QueryTableWithCtx(ctx, new(Billers)).Filter("BillerCode", code).RelatedSel().One(v); err == nil {
 		return v, nil
 	}
 	return nil, err
